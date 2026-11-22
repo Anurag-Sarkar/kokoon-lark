@@ -32,6 +32,7 @@ export function SignupForm({ first = false }: { first?: boolean }) {
     <form action={action} className="grid gap-4">
       <div><label className="label" htmlFor="name">Your name</label><input id="name" name="name" autoComplete="name" required className="input" placeholder="Anurag Sarkar" /></div>
       <div><label className="label" htmlFor="email">Work email</label><input id="email" name="email" type="email" autoComplete="email" required className="input" placeholder="you@company.com" /></div>
+      {first && <div><label className="label" htmlFor="org">Organization</label><input id="org" name="org" autoComplete="organization" required minLength={2} maxLength={80} className="input" placeholder="Kokoon Labs" /><p className="mt-1 text-[11px] text-ink-3">Your company or team. You can create more organizations later and move between them.</p></div>}
       <PasswordPair label="Password" />
       <ErrorBox error={state?.error} />
       <button type="submit" className="btn btn-primary h-10" disabled={pending}>{pending ? "Creating…" : first ? "Create admin account" : "Create account"}</button>

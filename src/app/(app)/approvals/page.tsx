@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Hourglass } from "lucide-react";
-import { requireUser } from "@/lib/auth";
+import { requireOrg } from "@/lib/auth";
 import { listTasksWithPendingRequests, listTeams, listUsers, userMap } from "@/lib/queries";
 import { canReview, isTeamOwner, pendingDeadlineRequest, reviewerLabel, reviewersFor } from "@/lib/approvals";
 import { fmtShortDateTime, shiftLabel, timeAgo } from "@/lib/format";
@@ -35,9 +35,9 @@ function RequestCard({ item: { task, req }, requester, now, footer, children }: 
 }
 
 export default async function ApprovalsPage() {
-  const user = await requireUser();
+  const { user, org } = await requireOrg();
   const now = new Date();
-  const [users, teams, tasks] = await Promise.all([listUsers({ includeInactive: true }), listTeams(), listTasksWithPendingRequests()]);
+  const [users, teams, tasks] = await Promise.all([listUsers(org.id, { includeInactive: true }), listTeams(org.id), listTasksWithPendingRequests(org.id)]);
   const umap = userMap(users);
   const items: Item[] = tasks.flatMap((task) => { const req = pendingDeadlineRequest(task); return req ? [{ task, req }] : []; });
   const toReview = items.filter(({ req }) => canReview(user, req.requestedBy, teams));

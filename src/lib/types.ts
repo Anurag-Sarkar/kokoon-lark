@@ -1,3 +1,7 @@
+/**
+ * "admin" | "member". On a UserDTO it is the person's role in the current organization; the same two words
+ * name the site-level role (UserDTO.siteAdmin), where an admin may create organizations.
+ */
 export type Role = "admin" | "member";
 export type Priority = "low" | "medium" | "high" | "urgent";
 export type Status = "todo" | "in_progress" | "review" | "done";
@@ -23,7 +27,10 @@ export interface UserDTO {
   id: string;
   name: string;
   email: string;
+  /** Role in the organization this DTO was loaded for; "member" outside any organization. */
   role: Role;
+  /** May create organizations and manage accounts across them. Independent of `role`. */
+  siteAdmin: boolean;
   title: string;
   color: string;
   active: boolean;
@@ -35,8 +42,26 @@ export interface UserDTO {
   createdAt: string;
 }
 
+/** A company or group on this server. People belong to one or more; everything else belongs to exactly one. */
+export interface OrganizationDTO {
+  id: string;
+  name: string;
+  /** URL-safe, unique, derived from the name */
+  slug: string;
+  color: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+/** An organization as one of its members sees it: the organization plus that person's role in it. */
+export interface OrgMembershipDTO extends OrganizationDTO {
+  role: Role;
+  joinedAt: string;
+}
+
 export interface TeamDTO {
   id: string;
+  orgId: string;
   name: string;
   description: string;
   color: string;
@@ -135,6 +160,7 @@ export interface ActivityDTO {
 
 export interface TaskDTO {
   id: string;
+  orgId: string;
   title: string;
   description: string;
   priority: Priority;
@@ -166,6 +192,7 @@ export type BulletinStatus = "open" | "picked";
 /** A note on the bulletin board: work with no owner and no deadline until someone picks it up. */
 export interface BulletinPostDTO {
   id: string;
+  orgId: string;
   title: string;
   description: string;
   /** the poster's suggestion; whoever picks it up chooses the task's priority */

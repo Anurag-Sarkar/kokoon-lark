@@ -14,9 +14,9 @@ import { TaskRow } from "@/components/tasks/TaskRow";
 import { EmptyState } from "@/components/shell/PageHeader";
 
 export default async function AdminPage() {
-  await requireAdmin();
+  const { org } = await requireAdmin();
   const now = new Date();
-  const [users, tasks, teams] = await Promise.all([listUsers(), listAllTasks(), listTeams()]);
+  const [users, tasks, teams] = await Promise.all([listUsers(org.id), listAllTasks(org.id), listTeams(org.id)]);
   const umap = userMap(users);
   const titles = new Map(tasks.map((t) => [t.id, t.title]));
   const team = computeTeamStats(users, tasks, now);
@@ -39,7 +39,7 @@ export default async function AdminPage() {
 
   return (
     <div className="grid grid-cols-1 gap-6">
-      <PageHeader title="Team overview" subtitle={`${users.length} people · ${team.activeTasks} open tasks${lagging > 0 ? ` · ${lagging} ${lagging === 1 ? "person needs" : "people need"} a nudge` : " · everyone is moving"}`} actions={<Link href="/admin/deadline-changes" className="btn btn-secondary">Deadline log</Link>} />
+      <PageHeader eyebrow={org.name} title="Team overview" subtitle={`${users.length} people · ${team.activeTasks} open tasks${lagging > 0 ? ` · ${lagging} ${lagging === 1 ? "person needs" : "people need"} a nudge` : " · everyone is moving"}`} actions={<Link href="/admin/deadline-changes" className="btn btn-secondary">Deadline log</Link>} />
 
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         <StatTile label="Open tasks" value={team.activeTasks} tone="accent" />

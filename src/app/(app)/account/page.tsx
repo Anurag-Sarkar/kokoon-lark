@@ -1,5 +1,5 @@
 import { ShieldAlert } from "lucide-react";
-import { requireUser } from "@/lib/auth";
+import { requireViewer } from "@/lib/auth";
 import { listTeams } from "@/lib/queries";
 import { teamsOf } from "@/lib/teams";
 import { PageHeader } from "@/components/shell/PageHeader";
@@ -10,9 +10,9 @@ import { pushConfigured } from "@/lib/push";
 
 export default async function AccountPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;
-  const user = await requireUser({ allowPasswordChange: true });
+  const { user, org, orgs } = await requireViewer({ allowPasswordChange: true });
   const forced = user.mustChangePassword || sp.change === "required";
-  const teams = teamsOf(user.id, await listTeams());
+  const teams = org ? teamsOf(user.id, await listTeams(org.id)) : [];
 
   return (
     <div className="grid grid-cols-1 gap-6 max-w-3xl">
@@ -31,8 +31,10 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
           <div className="text-base font-semibold truncate">{user.name}</div>
           <div className="text-sm text-ink-2 truncate">{user.email}</div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-ink-3">
-            <span>{user.role === "admin" ? "Admin" : user.title || "Member"}</span>
+            <span>{user.title || (user.siteAdmin ? "Site admin" : "Member")}</span>
+            {orgs.map((o) => <span key={o.id} className="pill h-5 text-[11px] bg-surface-2 text-ink-2 gap-1 border border-line" title={o.id === org?.id ? "The organization you're working in" : undefined}><span className="size-1.5 rounded-sm" style={{ backgroundColor: o.color }} aria-hidden />{o.name}{o.role === "admin" ? " · admin" : ""}</span>)}
             {teams.map((t) => <span key={t.id} className="pill h-5 text-[11px] bg-surface-2 text-ink-2 gap-1"><span className="size-1.5 rounded-full" style={{ backgroundColor: t.color }} aria-hidden />{t.name}</span>)}
+            {orgs.length === 0 && <span>· not in an organization yet</span>}
           </div>
         </div>
       </section>

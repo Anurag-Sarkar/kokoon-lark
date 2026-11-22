@@ -28,8 +28,8 @@ const VERDICT: Record<Level, string> = {
 
 export default async function TeamPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  await requireAdmin();
-  const [team, allUsers, tasks] = await Promise.all([getTeam(id), listUsers({ includeInactive: true }), listAllTasks()]);
+  const { org } = await requireAdmin();
+  const [team, allUsers, tasks] = await Promise.all([getTeam(org.id, id), listUsers(org.id, { includeInactive: true }), listAllTasks(org.id)]);
   if (!team) notFound();
   const now = new Date();
   const umap = userMap(allUsers);

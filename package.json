@@ -7,6 +7,8 @@
     "build": "next build",
     "start": "next start",
     "seed": "node --env-file-if-exists=.env.local --import tsx scripts/seed.ts",
+    "migrate:orgs": "node --env-file-if-exists=.env.local --import tsx scripts/migrate-orgs.ts",
+    "backup": "node --env-file-if-exists=.env.local --import tsx scripts/backup.ts",
     "typecheck": "tsc --noEmit",
     "push:keys": "node scripts/push-keys.mjs"
   },

@@ -7,16 +7,16 @@ import { TeamForm } from "@/components/admin/TeamForm";
 import { OwnerList } from "@/components/ui/Avatar";
 
 export default async function TeamsPage() {
-  await requireAdmin();
+  const { org } = await requireAdmin();
   const now = new Date();
-  const [users, tasks, teams] = await Promise.all([listUsers(), listAllTasks(), listTeams()]);
+  const [users, tasks, teams] = await Promise.all([listUsers(org.id), listAllTasks(org.id), listTeams(org.id)]);
   const summaries = teams.map((t) => summarizeTeam(t, users, tasks, now));
   const inTeam = new Set(teams.flatMap((t) => t.members));
   const unassigned = users.filter((u) => !inTeam.has(u.id));
 
   return (
     <div className="grid grid-cols-1 gap-6">
-      <PageHeader title="Teams" subtitle="Group people into teams. Members see their team's work on the task list and dashboard; you see how each team is performing." />
+      <PageHeader eyebrow={org.name} title="Teams" subtitle="Group people into teams. Members see their team's work on the task list and dashboard; you see how each team is performing." />
       <div className="grid lg:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start">
         <div className="grid gap-4">
           {summaries.length === 0 ? (

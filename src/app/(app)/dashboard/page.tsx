@@ -2,7 +2,7 @@ import Link from "next/link";
 import { format } from "date-fns";
 import { Hourglass, Plus, StickyNote } from "lucide-react";
 import { canReview, pendingDeadlineRequest } from "@/lib/approvals";
-import { requireUser } from "@/lib/auth";
+import { requireOrg } from "@/lib/auth";
 import { countOpenBulletinPosts, listAllTasks, listTeams, listUsers, userMap } from "@/lib/queries";
 import { peerIds, teamsOf } from "@/lib/teams";
 import { computeUserStats } from "@/lib/stats";
@@ -17,9 +17,9 @@ import { PushNudge } from "@/components/auth/PushNudge";
 import { pushConfigured } from "@/lib/push";
 
 export default async function DashboardPage() {
-  const user = await requireUser();
+  const { user, org } = await requireOrg();
   const now = new Date();
-  const [users, tasks, teams, openPosts] = await Promise.all([listUsers(), listAllTasks(), listTeams(), countOpenBulletinPosts()]);
+  const [users, tasks, teams, openPosts] = await Promise.all([listUsers(org.id), listAllTasks(org.id), listTeams(org.id), countOpenBulletinPosts(org.id)]);
   const umap = userMap(users);
   const titles = new Map(tasks.map((t) => [t.id, t.title]));
   const stats = computeUserStats(user.id, tasks, now);

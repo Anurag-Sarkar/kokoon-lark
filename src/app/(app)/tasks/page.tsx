@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Suspense, cache } from "react";
 import { Plus } from "lucide-react";
-import { requireUser } from "@/lib/auth";
+import { requireOrg } from "@/lib/auth";
 import { listAllTasks, listTeams, listUsers, userMap } from "@/lib/queries";
 import { taskHealth } from "@/lib/stats";
 import { deadlineDistance, fmtDateTime, latenessLabel } from "@/lib/format";
@@ -22,11 +22,12 @@ type SP = Record<string, string | string[] | undefined>;
 const one = (v: string | string[] | undefined): string => (Array.isArray(v) ? v[0] ?? "" : v ?? "");
 
 /** The subtitle and the list both need every task; this fetches once per request. */
-const loadTasks = cache(listAllTasks);
+const loadTasks = cache((orgId: string) => listAllTasks(orgId));
 
 /** Everything the URL decides, worked out once and shared by the header, the filters and the list. */
 interface View {
   user: UserDTO;
+  orgId: string;
   isAdmin: boolean;
   myTeams: TeamDTO[];
   scope: Scope;
@@ -46,7 +47,7 @@ interface View {
   showDoneHref: string;
 }
 
-function resolveView(sp: SP, user: UserDTO, teams: TeamDTO[], now: Date): View {
+function resolveView(sp: SP, user: UserDTO, orgId: string, teams: TeamDTO[], now: Date): View {
   const isAdmin = user.role === "admin";
   // Members never see "everyone": their widest view is their own team(s).
   const myTeams = isAdmin ? teams : teamsOf(user.id, teams);
@@ -64,7 +65,7 @@ function resolveView(sp: SP, user: UserDTO, teams: TeamDTO[], now: Date): View {
   const key = params.toString();
   params.set("done", "1");
   return {
-    user, isAdmin, myTeams, scope, selectedTeam, teamMembers,
+    user, orgId, isAdmin, myTeams, scope, selectedTeam, teamMembers,
     mode: one(sp.view) === "board" ? "board" : "list",
     q: one(sp.q).trim().toLowerCase(), status, priority: one(sp.priority), assignee: one(sp.assignee),
     showDone, period,
@@ -94,9 +95,9 @@ function filterTasks(all: TaskDTO[], v: View): { tasks: TaskDTO[]; hiddenDone: n
 
 export default async function TasksPage({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
-  const user = await requireUser();
-  const [users, teams] = await Promise.all([listUsers(), listTeams()]);
-  const v = resolveView(sp, user, teams, new Date());
+  const { user, org } = await requireOrg();
+  const [users, teams] = await Promise.all([listUsers(org.id), listTeams(org.id)]);
+  const v = resolveView(sp, user, org.id, teams, new Date());
 
   // The header and filter bar render at once; the counts and the list stream in behind a skeleton.
   // Keying the boundaries by the URL means every filter change swaps to the skeleton straight away.
@@ -116,7 +117,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
 }
 
 async function Subtitle({ v }: { v: View }) {
-  const { tasks } = filterTasks(await loadTasks(), v);
+  const { tasks } = filterTasks(await loadTasks(v.orgId), v);
   const now = new Date();
   const open = tasks.filter((t) => t.status !== "done").length;
   const overdue = tasks.filter((t) => taskHealth(t, now) === "overdue").length;
@@ -127,7 +128,7 @@ async function TasksContent({ v, users }: { v: View; users: UserDTO[] }) {
   if (v.noTeam) {
     return <EmptyState title={v.isAdmin ? "No teams yet" : "You're not in a team yet"} body={v.isAdmin ? "Create a team under Manage → Teams to see team boards." : "Ask your admin to add you to a team to see your peers' work here."} />;
   }
-  const all = await loadTasks();
+  const all = await loadTasks(v.orgId);
   const now = new Date();
   const umap = userMap(users);
   const titles = new Map(all.map((t) => [t.id, t.title]));

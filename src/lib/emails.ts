@@ -27,25 +27,25 @@ function layout(heading: string, paragraphs: string[], cta?: { href: string; lab
   </td></tr></table></body></html>`;
 }
 
-export function inviteEmail(p: { name: string; inviterName: string; link: string; days: number }): MailContent {
+export function inviteEmail(p: { name: string; inviterName: string; orgName: string; link: string; days: number }): MailContent {
   const first = p.name.split(" ")[0];
   return {
-    subject: `${p.inviterName} added you to Kokoon Task`,
-    text: `Hi ${first},\n\n${p.inviterName} added you to Kokoon Task, where the team tracks tasks, deadlines and ownership.\n\nSet your password to get started (the link works for ${p.days} days):\n${p.link}\n\nIf you weren't expecting this, you can ignore it.`,
+    subject: `${p.inviterName} added you to ${p.orgName} on Kokoon Task`,
+    text: `Hi ${first},\n\n${p.inviterName} added you to ${p.orgName} on Kokoon Task, where the team tracks tasks, deadlines and ownership.\n\nSet your password to get started (the link works for ${p.days} days):\n${p.link}\n\nIf you weren't expecting this, you can ignore it.`,
     html: layout(
-      `${esc(p.inviterName)} added you to Kokoon Task`,
-      [`Hi ${esc(first)},`, `${esc(p.inviterName)} added you to <strong>Kokoon Task</strong>, where the team tracks tasks, deadlines and who owns what.`, `Set a password to get started. The link works for ${p.days} days.`],
+      `${esc(p.inviterName)} added you to ${esc(p.orgName)}`,
+      [`Hi ${esc(first)},`, `${esc(p.inviterName)} added you to <strong>${esc(p.orgName)}</strong> on Kokoon Task, where the team tracks tasks, deadlines and who owns what.`, `Set a password to get started. The link works for ${p.days} days.`],
       { href: p.link, label: "Set my password" },
       "If you weren't expecting this, you can ignore it and nothing will happen."
     ),
   };
 }
 
-export function tempPasswordEmail(p: { name: string; email: string; tempPassword: string; loginUrl: string; byName: string; reason: "created" | "reset" }): MailContent {
+export function tempPasswordEmail(p: { name: string; email: string; tempPassword: string; loginUrl: string; byName: string; orgName?: string; reason: "created" | "reset" }): MailContent {
   const first = p.name.split(" ")[0];
   const heading = p.reason === "created" ? "Your Kokoon Task account is ready" : "Your Kokoon Task password was reset";
   const intro = p.reason === "created"
-    ? `${p.byName} created a Kokoon Task account for you.`
+    ? `${p.byName} created a Kokoon Task account for you${p.orgName ? ` in ${p.orgName}` : ""}.`
     : `${p.byName} reset your Kokoon Task password.`;
   return {
     subject: heading,
@@ -201,6 +201,19 @@ export function pickedUpEmail(p: { name: string; byName: string; title: string; 
       ],
       { href: p.link, label: "Follow the task" },
       "You can turn these emails off under Account in Kokoon Task."
+    ),
+  };
+}
+
+export function addedToOrgEmail(p: { name: string; byName: string; orgName: string; link: string }): MailContent {
+  const first = p.name.split(" ")[0];
+  return {
+    subject: `${p.byName} added you to ${p.orgName}`,
+    text: `Hi ${first},\n\n${p.byName} added you to ${p.orgName} on Kokoon Task. Sign in with the account you already have and switch to it from the top of the sidebar, or open it here:\n${p.link}`,
+    html: layout(
+      `${esc(p.byName)} added you to ${esc(p.orgName)}`,
+      [`Hi ${esc(first)},`, `${esc(p.byName)} added you to <strong>${esc(p.orgName)}</strong> on Kokoon Task. Sign in with the account you already have; you can switch between your organizations from the top of the sidebar.`],
+      { href: p.link, label: `Open ${p.orgName}` }
     ),
   };
 }

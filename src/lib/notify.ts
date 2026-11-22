@@ -1,8 +1,8 @@
 import { Types } from "mongoose";
 import { connectDB } from "./mongodb";
-import { User, type TaskDoc } from "./models";
+import { Membership, User, type TaskDoc } from "./models";
 import { appUrl, sendMail } from "./mail";
-import { assignedEmail, deadlineDecisionEmail, deadlineRequestEmail, dependencyEmail, flaggedEmail, pickedUpEmail } from "./emails";
+import { addedToOrgEmail, assignedEmail, deadlineDecisionEmail, deadlineRequestEmail, dependencyEmail, flaggedEmail, pickedUpEmail } from "./emails";
 import { fmtShortDateTime, shiftLabel } from "./format";
 import { PRIORITY_LABEL } from "./types";
 import { sendPush } from "./push";
@@ -193,11 +193,12 @@ export async function notifyFlagged(task: Pick<TaskDoc, "_id" | "title">, ownerI
   }
 }
 
-/** Nudges everyone (push only, no email) that something new is on the bulletin board. Never throws. */
-export async function notifyBulletinPost(post: { title: string }, poster: { id: string; name: string }): Promise<void> {
+/** Nudges everyone in the organization (push only, no email) that something new is on the bulletin board. Never throws. */
+export async function notifyBulletinPost(post: { title: string }, poster: { id: string; name: string }, orgId: string): Promise<void> {
   try {
     await connectDB();
-    const users = await User.find({ active: { $ne: false }, _id: { $ne: new Types.ObjectId(poster.id) } }).select("_id").lean();
+    const memberIds = (await Membership.find({ orgId: new Types.ObjectId(orgId) }).select("userId").lean()).map((m) => m.userId);
+    const users = await User.find({ _id: { $in: memberIds, $ne: new Types.ObjectId(poster.id) }, active: { $ne: false } }).select("_id").lean();
     await sendPush(users.map((u) => u._id.toString()), {
       title: `${poster.name} posted to the bulletin board`,
       body: `${post.title} · nobody owns it yet. Tap to pick it up.`,
@@ -223,5 +224,20 @@ export async function notifyPickedUp(task: Pick<TaskDoc, "_id" | "title" | "dead
     await sendMail({ to: u.email, ...pickedUpEmail({ name: u.name, byName: picker.name, title: task.title, deadlineLabel, link }) });
   } catch (err) {
     console.error("[notify] pick-up email failed:", err);
+  }
+}
+
+/** Tells someone who already had an account that they were added to an organization, by push and email. Never throws. */
+export async function notifyAddedToOrg(userId: string, org: { id: string; name: string }, actor: { id: string; name: string }): Promise<void> {
+  if (userId === actor.id) return;
+  const path = `/api/org/switch?org=${org.id}&next=/dashboard`;
+  await sendPush([userId], { title: `${actor.name} added you to ${org.name}`, body: "Tap to open it.", url: path, tag: `org-${org.id}` });
+  try {
+    const users = await mailableUsers([userId], actor.id);
+    if (users.length === 0) return;
+    const u = users[0]!;
+    await sendMail({ to: u.email, ...addedToOrgEmail({ name: u.name, byName: actor.name, orgName: org.name, link: `${await appUrl()}${path}` }) });
+  } catch (err) {
+    console.error("[notify] added-to-organization email failed:", err);
   }
 }

@@ -8,9 +8,9 @@ import { Avatar, PersonLink, personHref } from "@/components/ui/Avatar";
 import { pendingDeadlineRequest } from "@/lib/approvals";
 
 export default async function DeadlineLogPage() {
-  await requireAdmin();
+  const { org } = await requireAdmin();
   const now = new Date();
-  const [users, tasks] = await Promise.all([listUsers({ includeInactive: true }), listAllTasks()]);
+  const [users, tasks] = await Promise.all([listUsers(org.id, { includeInactive: true }), listAllTasks(org.id)]);
   const umap = userMap(users);
   const changes = tasks
     .flatMap((t) => t.deadlineChanges.map((d) => ({ ...d, task: t })))
@@ -23,7 +23,7 @@ export default async function DeadlineLogPage() {
 
   return (
     <div className="grid grid-cols-1 gap-6">
-      <PageHeader title="Deadline log" subtitle="Every approved deadline change across the team, newest first. A moved deadline isn't a failure, but the pattern is the signal." />
+      <PageHeader eyebrow={org.name} title="Deadline log" subtitle="Every approved deadline change across the team, newest first. A moved deadline isn't a failure, but the pattern is the signal." />
 
       {pending.length > 0 && (
         <section>

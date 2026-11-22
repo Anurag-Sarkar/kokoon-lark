@@ -1,7 +1,7 @@
 /* Seeds a realistic team with ~8 weeks of task history. Run: npm run seed */
 import bcrypt from "bcryptjs";
 import mongoose, { Types } from "mongoose";
-import { BulletinPost, Session, Task, Team, User } from "../src/lib/models";
+import { BulletinPost, Membership, Organization, Session, Task, Team, User } from "../src/lib/models";
 
 const URI = process.env.MONGODB_URI ?? "mongodb://127.0.0.1:27017/kokoon-task";
 const NOW = new Date();
@@ -35,7 +35,7 @@ type Seed = {
 async function main() {
   await mongoose.connect(URI);
   console.log(`Connected to ${URI}`);
-  await Promise.all([User.deleteMany({}), Task.deleteMany({}), Team.deleteMany({}), Session.deleteMany({}), BulletinPost.deleteMany({})]);
+  await Promise.all([User.deleteMany({}), Task.deleteMany({}), Team.deleteMany({}), Session.deleteMany({}), BulletinPost.deleteMany({}), Organization.deleteMany({}), Membership.deleteMany({})]);
 
   const pw = async (p: string) => bcrypt.hash(p, 10);
   const people = [
@@ -55,9 +55,19 @@ async function main() {
     names[p.key] = p.name;
   }
 
+  // Two organizations: everyone works at Kokoon; Anurag also runs Shadrians, where Meera helps out and which has no tasks yet.
+  const kokoon = await Organization.create({ name: "Kokoon", slug: "kokoon", color: "#0b0b0b", createdBy: ids.anurag });
+  const shadrians = await Organization.create({ name: "Shadrians", slug: "shadrians", color: "#6250d6", createdBy: ids.anurag });
+  await Membership.insertMany([
+    ...people.map((p) => ({ orgId: kokoon._id, userId: ids[p.key], role: p.role, addedBy: ids.anurag })),
+    { orgId: shadrians._id, userId: ids.anurag, role: "admin", addedBy: ids.anurag },
+    { orgId: shadrians._id, userId: ids.meera, role: "member", addedBy: ids.anurag },
+  ]);
+  const orgId = kokoon._id;
+
   await Team.insertMany([
-    { name: "Product", description: "Design and engineering", color: "#2a78d6", owner: ids.priya, members: [ids.priya, ids.rohan, ids.sara] },
-    { name: "Growth & Ops", description: "Marketing, sales and operations", color: "#eb6834", owner: ids.dev, members: [ids.dev, ids.meera] },
+    { orgId, name: "Product", description: "Design and engineering", color: "#2a78d6", owner: ids.priya, members: [ids.priya, ids.rohan, ids.sara] },
+    { orgId, name: "Growth & Ops", description: "Marketing, sales and operations", color: "#eb6834", owner: ids.dev, members: [ids.dev, ids.meera] },
   ]);
 
   const seeds: Seed[] = [
@@ -152,6 +162,7 @@ async function main() {
     activity.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 
     return {
+      orgId,
       title: s.title,
       description: s.description ?? defaultDescription(s.title),
       priority: s.priority ?? "medium",
@@ -173,7 +184,7 @@ async function main() {
   });
 
   await Task.insertMany(docs);
-  console.log(`Seeded ${people.length} people in 2 teams and ${docs.length} tasks.`);
+  console.log(`Seeded ${people.length} people in 2 teams and ${docs.length} tasks in Kokoon, plus an empty second organization, Shadrians.`);
   console.log("Admin login:  admin@kokoon.ai / admin123");
   console.log("Member login: priya@kokoon.ai / password123 (same password for rohan, sara, dev, meera)");
   await mongoose.disconnect();

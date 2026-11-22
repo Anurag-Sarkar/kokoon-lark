@@ -3,9 +3,10 @@
 import bcrypt from "bcryptjs";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { destroyAllSessions, getCurrentUser, requireUser, startSession } from "./auth";
+import { destroyAllSessions, getCurrentUser, getViewer, requireUser, selectOrg, startSession } from "./auth";
 import { connectDB } from "./mongodb";
-import { User } from "./models";
+import { Membership, User } from "./models";
+import { ORG_COLORS, createOrganization } from "./orgs";
 import { consumeToken, INVITE_TTL_MS, issueToken, RESET_TTL_MS } from "./tokens";
 import { appUrl, sendMail } from "./mail";
 import { inviteEmail, resetLinkEmail } from "./emails";
@@ -28,8 +29,9 @@ function checkNewPassword(password: string, confirm: string): string | null {
 /* ---------------- first account ---------------- */
 
 /**
- * The first account becomes the admin of an empty workspace. After that anyone can sign up as a member,
- * unless SIGNUP_DISABLED is set or SIGNUP_ALLOWED_DOMAINS doesn't include their email domain.
+ * The first account becomes the site admin and gets the first organization. After that anyone can sign up,
+ * unless SIGNUP_DISABLED is set or SIGNUP_ALLOWED_DOMAINS doesn't include their email domain; a new account
+ * belongs to no organization and sees nothing until an admin of one adds it.
  */
 export async function signup(_prev: AuthFormState, formData: FormData): Promise<AuthFormState> {
   if (await getCurrentUser()) redirect("/dashboard");
@@ -37,6 +39,7 @@ export async function signup(_prev: AuthFormState, formData: FormData): Promise<
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const password = String(formData.get("password") ?? "");
   const confirm = String(formData.get("confirm") ?? "");
+  const orgName = String(formData.get("org") ?? "").trim();
   if (name.length < 2) return { error: "Enter your name." };
   if (!EMAIL_RE.test(email)) return { error: "Enter a valid email." };
   const bad = checkNewPassword(password, confirm);
@@ -45,8 +48,11 @@ export async function signup(_prev: AuthFormState, formData: FormData): Promise<
   await connectDB();
   const count = await User.countDocuments();
   if (count === 0) {
+    if (orgName.length < 2) return { error: "Name your organization." };
     const admin = await User.create({ name, email, role: "admin", title: "Admin", color: "#0b0b0b", passwordHash: await bcrypt.hash(password, 10) });
+    const org = await createOrganization(orgName, ORG_COLORS[0], admin._id);
     await startSession(admin._id.toString());
+    await selectOrg(org._id.toString());
     redirect("/dashboard");
   }
   if (signupDisabled()) return { error: "Sign-ups are turned off for this workspace. Ask an admin to invite you." };
@@ -110,18 +116,21 @@ export async function acceptInvite(_prev: AuthFormState, formData: FormData): Pr
 
 export type InviteResult = { ok: true; link: string; delivered: boolean } | { ok: false; error: string };
 
-/** Admin: new invite link for someone who hasn't set a password yet. */
+/** Organization admin: new invite link for someone in it who hasn't set a password yet. */
 export async function resendInvite(userId: string): Promise<InviteResult> {
-  const actor = await requireUser();
-  if (actor.role !== "admin") return { ok: false, error: "Admins only." };
+  const viewer = await getViewer();
+  if (!viewer) redirect("/login");
+  const actor = viewer.user;
+  if (!viewer.org || actor.role !== "admin") return { ok: false, error: "Admins only." };
   if (!isValidId(userId)) return { ok: false, error: "User not found." };
   await connectDB();
+  if (!(await Membership.exists({ orgId: viewer.org.id, userId }))) return { ok: false, error: "That person isn't in this organization." };
   const user = await User.findById(userId).lean();
   if (!user || user.active === false) return { ok: false, error: "User not found." };
   if (user.passwordHash) return { ok: false, error: `${user.name} has already set a password. Use Reset password instead.` };
   const raw = await issueToken(userId, "invite", INVITE_TTL_MS);
   const link = `${await appUrl()}/invite/${raw}`;
-  const r = await sendMail({ to: user.email, ...inviteEmail({ name: user.name, inviterName: actor.name, link, days: 7 }) });
+  const r = await sendMail({ to: user.email, ...inviteEmail({ name: user.name, inviterName: actor.name, orgName: viewer.org.name, link, days: 7 }) });
   if (!r.ok) return { ok: false, error: `Email failed: ${r.error}` };
   return { ok: true, link, delivered: r.delivered };
 }

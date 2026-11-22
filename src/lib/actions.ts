@@ -5,18 +5,19 @@ import { Types } from "mongoose";
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { SESSION_COOKIE, destroySession, getCurrentUser, startSession } from "./auth";
+import { ORG_COOKIE, SESSION_COOKIE, destroySession, getViewer, startSession } from "./auth";
 import { INVITE_TTL_MS, issueToken } from "./tokens";
 import { appUrl, mailConfigured, sendMail } from "./mail";
 import { inviteEmail, tempPasswordEmail } from "./emails";
-import { notifyAssigned, notifyBulletinPost, notifyDeadlineDecision, notifyDeadlineRequest, notifyDependency, notifyFlagged, notifyPickedUp } from "./notify";
-import { toTeamDTO, toUserDTO } from "./serialize";
+import { notifyAddedToOrg, notifyAssigned, notifyBulletinPost, notifyDeadlineDecision, notifyDeadlineRequest, notifyDependency, notifyFlagged, notifyPickedUp } from "./notify";
+import { toTeamDTO } from "./serialize";
+import { addMember, removeMember } from "./orgs";
 import { canReview, changesApplyDirectly, reviewerLabel, reviewersFor } from "./approvals";
 import { canFlag } from "./integrity";
 import { AVATAR_COLORS } from "./palette";
 import { connectDB } from "./mongodb";
-import { BulletinPost, Task, Team, User, type BulletinPostDoc, type TaskDoc } from "./models";
-import { isValidId } from "./queries";
+import { BulletinPost, Membership, Task, Team, User, type BulletinPostDoc, type TaskDoc } from "./models";
+import { isValidId, listUsers } from "./queries";
 import { PRIORITIES, STATUSES, STATUS_LABEL, type ActionResult, type ActivityType, type Priority, type Role, type Status, type UserDTO } from "./types";
 import { fmtShortDateTime, shiftLabel } from "./format";
 
@@ -35,10 +36,24 @@ function revalidateAll() {
   revalidatePath("/", "layout");
 }
 
-async function requireActor(): Promise<UserDTO> {
-  const user = await getCurrentUser();
-  if (!user) redirect("/login");
-  return user;
+/** The signed-in person inside the organization they are working in. `role` is their role there. */
+export type Actor = UserDTO & { orgId: string; orgName: string };
+
+async function requireActor(): Promise<Actor> {
+  const viewer = await getViewer();
+  if (!viewer) redirect("/login");
+  if (!viewer.org) redirect("/orgs");
+  return { ...viewer.user, orgId: viewer.org.id, orgName: viewer.org.name };
+}
+
+/** The given people, as long as they are active members of the organization; anyone else is dropped. */
+async function members(orgId: string, ids: string[]): Promise<{ _id: Types.ObjectId; name: string }[]> {
+  const valid = [...new Set(ids.filter(isValidId))];
+  if (valid.length === 0) return [];
+  await connectDB();
+  const ms = await Membership.find({ orgId: oid(orgId), userId: { $in: valid.map(oid) } }).select("userId").lean();
+  if (ms.length === 0) return [];
+  return User.find({ _id: { $in: ms.map((m) => m.userId) }, active: { $ne: false } }).select("name").lean();
 }
 
 function canEdit(user: UserDTO, task: Pick<TaskDoc, "createdBy" | "assignees">): boolean {
@@ -47,10 +62,10 @@ function canEdit(user: UserDTO, task: Pick<TaskDoc, "createdBy" | "assignees">):
   return task.assignees.some((a) => a.toString() === user.id);
 }
 
-async function loadEditableTask(taskId: string, user: UserDTO): Promise<TaskDoc | string> {
+async function loadEditableTask(taskId: string, user: Actor): Promise<TaskDoc | string> {
   if (!isValidId(taskId)) return "Task not found.";
   await connectDB();
-  const task = await Task.findById(taskId).lean();
+  const task = await Task.findOne({ _id: oid(taskId), orgId: oid(user.orgId) }).lean();
   if (!task) return "Task not found.";
   if (!canEdit(user, task)) return "You don't have permission to change this task.";
   return task;
@@ -107,6 +122,7 @@ export async function logout(): Promise<void> {
   const token = jar.get(SESSION_COOKIE)?.value;
   if (token) await destroySession(token).catch(() => undefined);
   jar.delete(SESSION_COOKIE);
+  jar.delete(ORG_COOKIE);
   redirect("/login");
 }
 
@@ -118,7 +134,7 @@ export async function createTask(_prev: FormState, formData: FormData): Promise<
   const description = String(formData.get("description") ?? "").trim();
   const priority = String(formData.get("priority") ?? "medium") as Priority;
   const deadline = parseDeadline(String(formData.get("deadline") ?? ""));
-  const assignees = formData.getAll("assignees").map(String).filter(isValidId);
+  const assignees = [...new Set(formData.getAll("assignees").map(String).filter(isValidId))];
   const tags = parseTags(String(formData.get("tags") ?? ""));
 
   if (title.length < 2) return { error: "Give the task a title." };
@@ -154,19 +170,19 @@ export async function createTask(_prev: FormState, formData: FormData): Promise<
     }
   }
 
-  await connectDB();
-  const validUsers = await User.find({ _id: { $in: assignees }, active: { $ne: false } }).select("_id").lean();
-  if (validUsers.length !== assignees.length) return { error: "One of the assignees no longer exists." };
+  const owners = await members(user.orgId, assignees);
+  if (owners.length !== assignees.length) return { error: "One of the assignees isn't in this organization any more." };
 
   const deps: PreparedDependency[] = [];
   for (const input of depInputs) {
-    const prepared = await prepareDependency(input, deadline);
+    const prepared = await prepareDependency(input, deadline, user.orgId);
     if (typeof prepared === "string") return { error: prepared };
     deps.push(prepared);
   }
 
-  const names = (await User.find({ _id: { $in: assignees } }).select("name").lean()).map((u) => u.name);
+  const names = owners.map((u) => u.name);
   const created = await Task.create({
+    orgId: oid(user.orgId),
     title,
     description,
     priority,
@@ -299,8 +315,8 @@ export async function changeDeadline(taskId: string, newDeadlineRaw: string, rea
   if ((task.deadlineRequests ?? []).some((r) => r.status === "pending")) {
     return { ok: false, error: "A deadline change for this task is already waiting for approval. Withdraw it first to ask for a different date." };
   }
-  const [teamDocs, userDocs] = await Promise.all([Team.find({}).lean(), User.find({ active: { $ne: false } }).lean()]);
-  const reviewers = reviewersFor(user.id, userDocs.map(toUserDTO), teamDocs.map(toTeamDTO));
+  const [teamDocs, people] = await Promise.all([Team.find({ orgId: oid(user.orgId) }).lean(), listUsers(user.orgId)]);
+  const reviewers = reviewersFor(user.id, people, teamDocs.map(toTeamDTO));
   if (reviewers.length === 0) return { ok: false, error: "Nobody can approve this yet. Ask an admin to set an owner for your team." };
 
   await Task.updateOne(
@@ -322,12 +338,12 @@ export async function reviewDeadlineRequest(taskId: string, requestId: string, d
   const user = await requireActor();
   if (!isValidId(taskId) || !isValidId(requestId)) return fail("Request not found.");
   await connectDB();
-  const task = await Task.findById(taskId).lean();
+  const task = await Task.findOne({ _id: oid(taskId), orgId: oid(user.orgId) }).lean();
   if (!task) return fail("Task not found.");
   const req = (task.deadlineRequests ?? []).find((r) => r._id.toString() === requestId);
   if (!req) return fail("Request not found.");
   if (req.status !== "pending") return fail("This request has already been decided.");
-  const teams = (await Team.find({}).lean()).map(toTeamDTO);
+  const teams = (await Team.find({ orgId: task.orgId }).lean()).map(toTeamDTO);
   const requesterId = req.requestedBy.toString();
   if (!canReview(user, requesterId, teams)) return fail("Only the owner of this person's team or an admin can decide this.");
 
@@ -371,7 +387,7 @@ export async function withdrawDeadlineRequest(taskId: string, requestId: string)
   const user = await requireActor();
   if (!isValidId(taskId) || !isValidId(requestId)) return fail("Request not found.");
   await connectDB();
-  const task = await Task.findById(taskId).lean();
+  const task = await Task.findOne({ _id: oid(taskId), orgId: oid(user.orgId) }).lean();
   if (!task) return fail("Task not found.");
   const req = (task.deadlineRequests ?? []).find((r) => r._id.toString() === requestId);
   if (!req || req.status !== "pending") return fail("This request has already been decided.");
@@ -391,10 +407,10 @@ export async function setAssignees(taskId: string, userIds: string[]): Promise<A
   const user = await requireActor();
   const task = await loadEditableTask(taskId, user);
   if (typeof task === "string") return fail(task);
-  const ids = userIds.filter(isValidId);
+  const ids = [...new Set(userIds.filter(isValidId))];
   if (ids.length === 0) return fail("A task needs at least one owner.");
-  const users = await User.find({ _id: { $in: ids }, active: { $ne: false } }).select("name").lean();
-  if (users.length !== ids.length) return fail("One of those people isn't available.");
+  const users = await members(user.orgId, ids);
+  if (users.length !== ids.length) return fail("One of those people isn't in this organization.");
 
   await Task.updateOne(
     { _id: task._id },
@@ -505,8 +521,8 @@ export async function addComment(taskId: string, body: string): Promise<ActionRe
   if (text.length > 2000) return fail("Comment is too long.");
   await connectDB();
   const res = await Task.updateOne(
-    { _id: new Types.ObjectId(taskId) },
-    { $push: { comments: { userId: new Types.ObjectId(user.id), body: text }, activity: activity(user.id, "comment", "Left a comment.") } }
+    { _id: oid(taskId), orgId: oid(user.orgId) },
+    { $push: { comments: { userId: oid(user.id), body: text }, activity: activity(user.id, "comment", "Left a comment.") } }
   );
   if (res.matchedCount === 0) return fail("Task not found.");
   revalidateAll();
@@ -517,7 +533,7 @@ export async function deleteTask(taskId: string): Promise<ActionResult> {
   const user = await requireActor();
   if (!isValidId(taskId)) return fail("Task not found.");
   await connectDB();
-  const task = await Task.findById(taskId).lean();
+  const task = await Task.findOne({ _id: oid(taskId), orgId: oid(user.orgId) }).lean();
   if (!task) return fail("Task not found.");
   if (user.role !== "admin" && task.createdBy.toString() !== user.id) return fail("Only the creator or an admin can delete a task.");
   await Task.deleteOne({ _id: task._id });
@@ -542,7 +558,7 @@ export interface DependencyInput { title: string; description: string; deadline:
 interface PreparedDependency { title: string; description: string; deadline: Date; ids: string[]; names: string[] }
 
 /** Checks a dependency's fields against the task it will feed, without creating anything. Returns the problem as a string. */
-async function prepareDependency(input: DependencyInput, parentDeadline: Date): Promise<PreparedDependency | string> {
+async function prepareDependency(input: DependencyInput, parentDeadline: Date, orgId: string): Promise<PreparedDependency | string> {
   const title = String(input.title ?? "").trim();
   if (title.length < 2) return "Give the dependency a title.";
   if (title.length > 200) return `Dependency title "${title.slice(0, 40)}…" is too long (200 characters max).`;
@@ -553,14 +569,15 @@ async function prepareDependency(input: DependencyInput, parentDeadline: Date): 
   }
   const ids = [...new Set((Array.isArray(input.assigneeIds) ? input.assigneeIds : []).map(String).filter(isValidId))];
   if (ids.length === 0) return `Pick at least one person to own "${title}".`;
-  const owners = await User.find({ _id: { $in: ids }, active: { $ne: false } }).select("name").lean();
-  if (owners.length !== ids.length) return "One of those people isn't available.";
+  const owners = await members(orgId, ids);
+  if (owners.length !== ids.length) return "One of those people isn't in this organization.";
   return { title, description: String(input.description ?? "").trim(), deadline, ids, names: owners.map((u) => u.name) };
 }
 
 /** Creates the dependency as a task of its own, records it on the parent and tells its owners. */
-async function insertDependency(parent: Pick<TaskDoc, "_id" | "title" | "deadline" | "priority">, dep: PreparedDependency, user: UserDTO): Promise<string> {
+async function insertDependency(parent: Pick<TaskDoc, "_id" | "orgId" | "title" | "deadline" | "priority">, dep: PreparedDependency, user: UserDTO): Promise<string> {
   const created = await Task.create({
+    orgId: parent.orgId,
     title: dep.title,
     description: dep.description,
     priority: parent.priority,
@@ -586,7 +603,7 @@ export async function createDependency(parentId: string, input: DependencyInput)
   const parent = await loadEditableTask(parentId, user);
   if (typeof parent === "string") return { ok: false, error: parent };
   if (parent.status === "done") return { ok: false, error: "This task is already done, so it can't take new dependencies." };
-  const prepared = await prepareDependency(input, new Date(parent.deadline));
+  const prepared = await prepareDependency(input, new Date(parent.deadline), user.orgId);
   if (typeof prepared === "string") return { ok: false, error: prepared };
   const id = await insertDependency(parent, prepared, user);
   revalidateAll();
@@ -621,17 +638,17 @@ export async function createBulletinPost(input: BulletinInput): Promise<CreateRe
   const parsed = parseBulletinInput(input);
   if (typeof parsed === "string") return { ok: false, error: parsed };
   await connectDB();
-  const post = await BulletinPost.create({ ...parsed, postedBy: oid(user.id), status: "open" });
-  await notifyBulletinPost(post, user);
+  const post = await BulletinPost.create({ ...parsed, orgId: oid(user.orgId), postedBy: oid(user.id), status: "open" });
+  await notifyBulletinPost(post, user, user.orgId);
   revalidateAll();
   return { ok: true, id: post._id.toString() };
 }
 
 /** An open post this person may change: their own, or any for an admin. */
-async function loadOpenPost(postId: string, user: UserDTO): Promise<BulletinPostDoc | string> {
+async function loadOpenPost(postId: string, user: Actor): Promise<BulletinPostDoc | string> {
   if (!isValidId(postId)) return "That post is no longer on the board.";
   await connectDB();
-  const post = await BulletinPost.findById(postId).lean();
+  const post = await BulletinPost.findOne({ _id: oid(postId), orgId: oid(user.orgId) }).lean();
   if (!post) return "That post is no longer on the board.";
   if (post.status !== "open") return "Someone has already picked this up.";
   if (post.postedBy.toString() !== user.id && user.role !== "admin") return "Only the person who posted this, or an admin, can change it.";
@@ -673,13 +690,14 @@ export async function pickUpBulletinPost(postId: string, input: { deadline: stri
   if (!deadline) return { ok: false, error: "Pick a deadline: it's your task from here." };
   if (!PRIORITIES.includes(input.priority)) return { ok: false, error: "Pick a valid priority." };
   await connectDB();
-  const post = await BulletinPost.findById(postId).lean();
+  const post = await BulletinPost.findOne({ _id: oid(postId), orgId: oid(user.orgId) }).lean();
   if (!post) return { ok: false, error: "That post is no longer on the board." };
   if (post.status !== "open") return { ok: false, error: "Someone has already picked this up." };
   const poster = await User.findById(post.postedBy).select("name").lean();
   const posterName = poster?.name ?? "someone";
 
   const created = await Task.create({
+    orgId: post.orgId,
     title: post.title,
     description: post.description,
     priority: input.priority,
@@ -717,11 +735,11 @@ export async function flagTask(taskId: string, reason: string): Promise<ActionRe
   const trimmed = reason.trim();
   if (trimmed.length < 5) return fail("Say what's missing (at least 5 characters). The owner will see it.");
   await connectDB();
-  const task = await Task.findById(taskId).lean();
+  const task = await Task.findOne({ _id: oid(taskId), orgId: oid(user.orgId) }).lean();
   if (!task) return fail("Task not found.");
   if (task.status !== "done") return fail("Only a task that's marked done can be flagged.");
   if ((task.flags ?? []).some((f) => !f.clearedAt)) return fail("This task is already flagged.");
-  const teams = (await Team.find({}).lean()).map(toTeamDTO);
+  const teams = (await Team.find({ orgId: task.orgId }).lean()).map(toTeamDTO);
   const assigneeIds = task.assignees.map((a) => a.toString());
   if (!canFlag(user, { assignees: assigneeIds }, teams)) return fail("Only an admin or the owner's team owner can flag this, and never on their own task.");
 
@@ -745,11 +763,11 @@ export async function clearFlag(taskId: string, flagId: string, note = ""): Prom
   const user = await requireActor();
   if (!isValidId(taskId) || !isValidId(flagId)) return fail("Flag not found.");
   await connectDB();
-  const task = await Task.findById(taskId).lean();
+  const task = await Task.findOne({ _id: oid(taskId), orgId: oid(user.orgId) }).lean();
   if (!task) return fail("Task not found.");
   const flag = (task.flags ?? []).find((f) => f._id.toString() === flagId);
   if (!flag || flag.clearedAt) return fail("That flag is already cleared.");
-  const teams = (await Team.find({}).lean()).map(toTeamDTO);
+  const teams = (await Team.find({ orgId: task.orgId }).lean()).map(toTeamDTO);
   if (!canFlag(user, { assignees: task.assignees.map((a) => a.toString()) }, teams)) return fail("Only an admin or the owner's team owner can clear this.");
   const cleanNote = note.trim().slice(0, 300);
   await Task.updateOne(
@@ -765,63 +783,99 @@ export async function clearFlag(taskId: string, flagId: string, note = ""): Prom
 
 /* ---------------- admin: people ---------------- */
 
-export async function createUser(_prev: FormState, formData: FormData): Promise<FormState> {
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+/**
+ * Adds someone to the organization. If they already have an account on this server (from another
+ * organization, or from signing up on their own) they are simply added, with no new password. Otherwise
+ * an account is created for them and they get an invite link or a temporary password.
+ */
+export async function addPerson(_prev: FormState, formData: FormData): Promise<FormState> {
   const actor = await requireActor();
   if (actor.role !== "admin") return { error: "Admins only." };
   const name = String(formData.get("name") ?? "").trim();
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const title = String(formData.get("title") ?? "").trim();
-  const role = (String(formData.get("role") ?? "member") as Role) === "admin" ? "admin" : "member";
+  const role: Role = (String(formData.get("role") ?? "member") as Role) === "admin" ? "admin" : "member";
   const onboarding = String(formData.get("onboarding") ?? "invite") === "temp" ? "temp" : "invite";
   const password = String(formData.get("password") ?? "");
   const teamIds = formData.getAll("teams").map(String).filter(isValidId);
-  if (name.length < 2) return { error: "Enter the person's name." };
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { error: "Enter a valid email." };
-  if (onboarding === "temp" && password.length < 6) return { error: "Temporary password needs at least 6 characters." };
+  if (!EMAIL_RE.test(email)) return { error: "Enter a valid email." };
 
   await connectDB();
-  if (await User.exists({ email })) return { error: "Someone with that email already exists." };
+  const orgId = oid(actor.orgId);
+  const teams = teamIds.length > 0 ? await Team.find({ _id: { $in: teamIds.map(oid) }, orgId }).select("_id").lean() : [];
+  const existing = await User.findOne({ email }).lean();
+
+  if (existing) {
+    if (existing.active === false) return { error: `${existing.name}'s account is deactivated. Reactivate it first.` };
+    if (await Membership.exists({ orgId, userId: existing._id })) return { error: `${existing.name} is already in ${actor.orgName}.` };
+    await addMember(orgId, existing._id, role, oid(actor.id));
+    if (teams.length > 0) await Team.updateMany({ _id: { $in: teams.map((t) => t._id) } }, { $addToSet: { members: existing._id } });
+    await notifyAddedToOrg(existing._id.toString(), { id: actor.orgId, name: actor.orgName }, actor);
+    revalidateAll();
+    return { message: `${existing.name} already has an account here, so they're in ${actor.orgName} straight away with the sign-in they have.`, delivered: true };
+  }
+
+  if (name.length < 2) return { error: "Enter the person's name." };
+  if (onboarding === "temp" && password.length < 6) return { error: "Temporary password needs at least 6 characters." };
   const count = await User.countDocuments();
   const created = await User.create({
-    name, email, title, role,
+    name, email, title, role: "member",
     passwordHash: onboarding === "temp" ? await bcrypt.hash(password, 10) : "",
     mustChangePassword: onboarding === "temp",
     color: AVATAR_COLORS[count % AVATAR_COLORS.length],
   });
-  if (teamIds.length > 0) await Team.updateMany({ _id: { $in: teamIds } }, { $addToSet: { members: created._id } });
+  await addMember(orgId, created._id, role, oid(actor.id));
+  if (teams.length > 0) await Team.updateMany({ _id: { $in: teams.map((t) => t._id) } }, { $addToSet: { members: created._id } });
   const base = await appUrl();
 
   if (onboarding === "invite") {
     const raw = await issueToken(created._id.toString(), "invite", INVITE_TTL_MS);
     const link = `${base}/invite/${raw}`;
-    const r = await sendMail({ to: email, ...inviteEmail({ name, inviterName: actor.name, link, days: 7 }) });
+    const r = await sendMail({ to: email, ...inviteEmail({ name, inviterName: actor.name, orgName: actor.orgName, link, days: 7 }) });
     revalidateAll();
     if (!r.ok) return { message: `${name} was added, but the invite email failed (${r.error}). Share this link with them instead; it works for 7 days.`, link, delivered: false };
     if (!r.delivered) return { message: `${name} was added. Email isn't set up yet, so share this invite link with them yourself; it works for 7 days.`, link, delivered: false };
     return { message: `Invite sent to ${email}. The link works for 7 days.`, link, delivered: true };
   }
 
-  const r = await sendMail({ to: email, ...tempPasswordEmail({ name, email, tempPassword: password, loginUrl: `${base}/login`, byName: actor.name, reason: "created" }) });
+  const r = await sendMail({ to: email, ...tempPasswordEmail({ name, email, tempPassword: password, loginUrl: `${base}/login`, byName: actor.name, orgName: actor.orgName, reason: "created" }) });
   revalidateAll();
   if (!r.ok) return { message: `${name} was added, but the email failed (${r.error}). Share the temporary password with them yourself; they'll be asked to change it on first sign-in.`, delivered: false };
   if (!r.delivered) return { message: `${name} was added. Email isn't set up yet, so share the temporary password with them yourself; they'll be asked to change it on first sign-in.`, delivered: false };
   return { message: `Account created. The temporary password was emailed to ${email}; they'll be asked to change it on first sign-in.`, delivered: true };
 }
 
-export async function setUserRole(userId: string, role: Role): Promise<ActionResult> {
+/** Changes someone's role in this organization. Nobody changes their own, so there is always an admin left. */
+export async function setMemberRole(userId: string, role: Role): Promise<ActionResult> {
   const actor = await requireActor();
   if (actor.role !== "admin") return fail("Admins only.");
   if (actor.id === userId) return fail("You can't change your own role.");
   if (!isValidId(userId)) return fail("User not found.");
   await connectDB();
-  await User.updateOne({ _id: userId }, { $set: { role: role === "admin" ? "admin" : "member" } });
+  const r = await Membership.updateOne({ orgId: oid(actor.orgId), userId: oid(userId) }, { $set: { role: role === "admin" ? "admin" : "member" } });
+  if (r.matchedCount === 0) return fail("That person isn't in this organization.");
   revalidateAll();
   return { ok: true };
 }
 
-export async function setUserActive(userId: string, active: boolean): Promise<ActionResult> {
+/** Takes someone out of this organization and its teams. Their account and their other organizations are untouched. */
+export async function removeFromOrg(userId: string): Promise<ActionResult> {
   const actor = await requireActor();
   if (actor.role !== "admin") return fail("Admins only.");
+  if (actor.id === userId) return fail("You can't remove yourself. Ask another admin.");
+  if (!isValidId(userId)) return fail("User not found.");
+  const removed = await removeMember(oid(actor.orgId), oid(userId));
+  if (!removed) return fail("That person isn't in this organization.");
+  revalidateAll();
+  return { ok: true };
+}
+
+/** Site admins only: a deactivated account can't sign in anywhere. Their history stays. */
+export async function setUserActive(userId: string, active: boolean): Promise<ActionResult> {
+  const actor = await requireActor();
+  if (!actor.siteAdmin) return fail("Only a site admin can deactivate accounts.");
   if (actor.id === userId) return fail("You can't deactivate yourself.");
   if (!isValidId(userId)) return fail("User not found.");
   await connectDB();
@@ -832,20 +886,21 @@ export async function setUserActive(userId: string, active: boolean): Promise<Ac
 
 export type ResetResult = { ok: true; delivered: boolean; configured: boolean } | { ok: false; error: string };
 
-/** Admin sets a temporary password for someone; they must change it on their next sign-in. */
+/** Admin sets a temporary password for someone in their organization; they must change it on their next sign-in. */
 export async function resetPassword(userId: string, password: string, notify = true): Promise<ResetResult> {
   const actor = await requireActor();
   if (actor.role !== "admin") return { ok: false, error: "Admins only." };
   if (password.length < 6) return { ok: false, error: "Password needs at least 6 characters." };
   if (!isValidId(userId)) return { ok: false, error: "User not found." };
   await connectDB();
+  const self = actor.id === userId;
+  if (!self && !(await Membership.exists({ orgId: oid(actor.orgId), userId: oid(userId) }))) return { ok: false, error: "That person isn't in this organization." };
   const user = await User.findById(userId).lean();
   if (!user) return { ok: false, error: "User not found." };
-  const self = actor.id === userId;
   await User.updateOne({ _id: userId }, { $set: { passwordHash: await bcrypt.hash(password, 10), mustChangePassword: !self } });
   revalidateAll();
   if (self || !notify) return { ok: true, delivered: false, configured: mailConfigured() };
-  const r = await sendMail({ to: user.email, ...tempPasswordEmail({ name: user.name, email: user.email, tempPassword: password, loginUrl: `${await appUrl()}/login`, byName: actor.name, reason: "reset" }) });
+  const r = await sendMail({ to: user.email, ...tempPasswordEmail({ name: user.name, email: user.email, tempPassword: password, loginUrl: `${await appUrl()}/login`, byName: actor.name, orgName: actor.orgName, reason: "reset" }) });
   if (!r.ok) return { ok: false, error: `Password was changed, but the email failed: ${r.error}` };
   return { ok: true, delivered: r.delivered, configured: mailConfigured() };
 }
@@ -860,19 +915,21 @@ export async function createTeam(_prev: FormState, formData: FormData): Promise<
   const color = String(formData.get("color") ?? "").trim();
   const ownerRaw = String(formData.get("owner") ?? "");
   const owner = isValidId(ownerRaw) ? ownerRaw : null;
-  const members = new Set(formData.getAll("members").map(String).filter(isValidId));
-  if (owner) members.add(owner);
+  const wanted = new Set(formData.getAll("members").map(String).filter(isValidId));
+  if (owner) wanted.add(owner);
   if (name.length < 2) return { error: "Give the team a name." };
 
   await connectDB();
-  if (await Team.exists({ name: new RegExp(`^${escapeRegex(name)}$`, "i") })) return { error: "A team with that name already exists." };
-  if (owner && !(await User.exists({ _id: owner, active: { $ne: false } }))) return { error: "That owner isn't available." };
-  const count = await Team.countDocuments();
+  const orgId = oid(actor.orgId);
+  if (await Team.exists({ orgId, name: new RegExp(`^${escapeRegex(name)}$`, "i") })) return { error: "A team with that name already exists." };
+  const people = await members(actor.orgId, [...wanted]);
+  if (owner && !people.some((u) => u._id.toString() === owner)) return { error: "That owner isn't in this organization." };
+  const count = await Team.countDocuments({ orgId });
   const team = await Team.create({
-    name, description,
+    orgId, name, description,
     color: isHexColor(color) ? color : AVATAR_COLORS[count % AVATAR_COLORS.length],
     owner: owner ? oid(owner) : null,
-    members: [...members].map(oid),
+    members: people.map((u) => u._id),
   });
   revalidateAll();
   redirect(`/admin/teams/${team._id.toString()}`);
@@ -887,11 +944,13 @@ export async function updateTeam(teamId: string, name: string, description: stri
   if (cleanName.length < 2) return fail("Give the team a name.");
   const owner = ownerId && isValidId(ownerId) ? ownerId : null;
   await connectDB();
-  if (await Team.exists({ _id: { $ne: teamId }, name: new RegExp(`^${escapeRegex(cleanName)}$`, "i") })) return fail("A team with that name already exists.");
-  if (owner && !(await User.exists({ _id: owner, active: { $ne: false } }))) return fail("That owner isn't available.");
+  const orgId = oid(actor.orgId);
+  if (!(await Team.exists({ _id: oid(teamId), orgId }))) return fail("Team not found.");
+  if (await Team.exists({ _id: { $ne: teamId }, orgId, name: new RegExp(`^${escapeRegex(cleanName)}$`, "i") })) return fail("A team with that name already exists.");
+  if (owner && (await members(actor.orgId, [owner])).length === 0) return fail("That owner isn't in this organization.");
   const update: Record<string, unknown> = { name: cleanName, description: description.trim(), owner: owner ? oid(owner) : null };
   if (isHexColor(color)) update.color = color;
-  await Team.updateOne({ _id: teamId }, owner ? { $set: update, $addToSet: { members: oid(owner) } } : { $set: update });
+  await Team.updateOne({ _id: teamId, orgId }, owner ? { $set: update, $addToSet: { members: oid(owner) } } : { $set: update });
   revalidateAll();
   return { ok: true };
 }
@@ -901,12 +960,15 @@ export async function setTeamMembers(teamId: string, userIds: string[]): Promise
   if (actor.role !== "admin") return fail("Admins only.");
   if (!isValidId(teamId)) return fail("Team not found.");
   await connectDB();
-  const team = await Team.findById(teamId).lean();
+  const team = await Team.findOne({ _id: oid(teamId), orgId: oid(actor.orgId) }).lean();
   if (!team) return fail("Team not found.");
-  const valid = await User.find({ _id: { $in: userIds.filter(isValidId) } }).select("_id").lean();
-  const ids = valid.map((u) => u._id);
+  // People who were deactivated keep their place; everyone added must be an active member of the organization.
+  const keep = team.members.filter((m) => userIds.includes(m.toString()));
+  const added = userIds.filter((id) => !team.members.some((m) => m.toString() === id));
+  const valid = await members(actor.orgId, added);
+  const ids = [...keep, ...valid.map((u) => u._id)];
   if (team.owner && !ids.some((i) => i.equals(team.owner!))) ids.push(team.owner); // the owner always stays a member
-  await Team.updateOne({ _id: teamId }, { $set: { members: ids } });
+  await Team.updateOne({ _id: team._id }, { $set: { members: ids } });
   revalidateAll();
   return { ok: true };
 }
@@ -916,7 +978,8 @@ export async function deleteTeam(teamId: string): Promise<ActionResult> {
   if (actor.role !== "admin") return fail("Admins only.");
   if (!isValidId(teamId)) return fail("Team not found.");
   await connectDB();
-  await Team.deleteOne({ _id: teamId });
+  const r = await Team.deleteOne({ _id: oid(teamId), orgId: oid(actor.orgId) });
+  if (r.deletedCount === 0) return fail("Team not found.");
   revalidateAll();
   return { ok: true };
 }

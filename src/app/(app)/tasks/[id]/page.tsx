@@ -1,8 +1,9 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { ArrowLeft, CalendarClock, GitBranch, History, Hourglass, MessageSquare, ListChecks, ShieldAlert, StickyNote } from "lucide-react";
-import { requireUser } from "@/lib/auth";
-import { getTask, listChildTasks, listTeams, listUsers, userMap } from "@/lib/queries";
+import { requireOrg } from "@/lib/auth";
+import { getTask, listChildTasks, listTeams, listUsers, taskOrgId, userMap } from "@/lib/queries";
+import { switchHref } from "@/lib/orgSwitch";
 import { activeFlag, canFlag } from "@/lib/integrity";
 import { AddDependencyButton, ClearFlagButton, EditDependencyButton, FlagButton } from "@/components/tasks/Dependencies";
 import { Avatar, OwnerCell, PersonLink, personHref } from "@/components/ui/Avatar";
@@ -18,10 +19,15 @@ import { AssigneeEditor, CommentBox, DeadlineChanger, DeleteTaskButton, StatusCo
 
 export default async function TaskPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const user = await requireUser();
-  const [task, users, teams] = await Promise.all([getTask(id), listUsers({ includeInactive: true }), listTeams()]);
-  if (!task) notFound();
-  const [children, parent] = await Promise.all([listChildTasks(task.id), task.parentId ? getTask(task.parentId) : Promise.resolve(null)]);
+  const { user, org, orgs } = await requireOrg();
+  const [task, users, teams] = await Promise.all([getTask(org.id, id), listUsers(org.id, { includeInactive: true }), listTeams(org.id)]);
+  if (!task) {
+    // A link from an email or a notification may point into another of this person's organizations: switch there first.
+    const elsewhere = await taskOrgId(id);
+    if (elsewhere && elsewhere !== org.id && orgs.some((o) => o.id === elsewhere)) redirect(switchHref(elsewhere, `/tasks/${id}`));
+    notFound();
+  }
+  const [children, parent] = await Promise.all([listChildTasks(org.id, task.id), task.parentId ? getTask(org.id, task.parentId) : Promise.resolve(null)]);
   const now = new Date();
   const umap = userMap(users);
   const canEdit = user.role === "admin" || task.createdBy === user.id || task.assignees.includes(user.id);

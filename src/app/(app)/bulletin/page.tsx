@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { CalendarClock, StickyNote } from "lucide-react";
-import { requireUser } from "@/lib/auth";
+import { requireOrg } from "@/lib/auth";
 import { listBulletinPosts, listTasksByIds, listUsers, userMap } from "@/lib/queries";
 import { fmtShortDateTime, timeAgo } from "@/lib/format";
 import type { BulletinPostDTO, TaskDTO, UserDTO } from "@/lib/types";
@@ -63,11 +63,11 @@ function PickedRow({ post, poster, picker, task, now }: { post: BulletinPostDTO;
 }
 
 export default async function BulletinPage() {
-  const user = await requireUser();
+  const { user, org } = await requireOrg();
   const now = new Date();
-  const [users, { open, picked }] = await Promise.all([listUsers({ includeInactive: true }), listBulletinPosts()]);
+  const [users, { open, picked }] = await Promise.all([listUsers(org.id, { includeInactive: true }), listBulletinPosts(org.id)]);
   const umap = userMap(users);
-  const tasks = new Map((await listTasksByIds(picked.flatMap((p) => (p.taskId ? [p.taskId] : [])))).map((t) => [t.id, t]));
+  const tasks = new Map((await listTasksByIds(org.id, picked.flatMap((p) => (p.taskId ? [p.taskId] : [])))).map((t) => [t.id, t]));
   const isAdmin = user.role === "admin";
 
   return (

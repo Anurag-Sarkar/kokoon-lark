@@ -9,6 +9,7 @@ export interface UserDoc {
   email: string;
   /** empty string until an invited person sets a password */
   passwordHash: string;
+  /** Site-level role: an admin may create organizations. Roles inside an organization live on Membership. */
   role: Role;
   title: string;
   color: string;
@@ -47,8 +48,31 @@ export interface PushSubscriptionDoc {
   lastUsedAt: Date | null;
 }
 
+/** A company or group on this server. People, teams, tasks and posts all hang off one. */
+export interface OrganizationDoc {
+  _id: Types.ObjectId;
+  name: string;
+  slug: string;
+  color: string;
+  createdBy: Types.ObjectId;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** One person's place in one organization. A person can be in several, with a different role in each. */
+export interface MembershipDoc {
+  _id: Types.ObjectId;
+  orgId: Types.ObjectId;
+  userId: Types.ObjectId;
+  role: Role;
+  addedBy: Types.ObjectId | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface TeamDoc {
   _id: Types.ObjectId;
+  orgId: Types.ObjectId;
   name: string;
   description: string;
   color: string;
@@ -130,6 +154,7 @@ export interface ActivityDoc {
 
 export interface TaskDoc {
   _id: Types.ObjectId;
+  orgId: Types.ObjectId;
   title: string;
   description: string;
   priority: Priority;
@@ -162,6 +187,7 @@ export interface TaskDoc {
  */
 export interface BulletinPostDoc {
   _id: Types.ObjectId;
+  orgId: Types.ObjectId;
   title: string;
   description: string;
   /** the poster's suggestion; the person picking it up chooses the task's priority */
@@ -229,8 +255,31 @@ const PushSubscriptionSchema = new Schema<PushSubscriptionDoc>(
 );
 PushSubscriptionSchema.index({ userId: 1 });
 
+const OrganizationSchema = new Schema<OrganizationDoc>(
+  {
+    name: { type: String, required: true, trim: true },
+    slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    color: { type: String, default: "#0b0b0b" },
+    createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
+  },
+  { timestamps: true }
+);
+
+const MembershipSchema = new Schema<MembershipDoc>(
+  {
+    orgId: { type: Schema.Types.ObjectId, ref: "Organization", required: true },
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    role: { type: String, enum: ["admin", "member"], default: "member" },
+    addedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+  },
+  { timestamps: true }
+);
+MembershipSchema.index({ orgId: 1, userId: 1 }, { unique: true });
+MembershipSchema.index({ userId: 1 });
+
 const TeamSchema = new Schema<TeamDoc>(
   {
+    orgId: { type: Schema.Types.ObjectId, ref: "Organization", required: true },
     name: { type: String, required: true, trim: true },
     description: { type: String, default: "" },
     color: { type: String, default: "#2a78d6" },
@@ -239,6 +288,7 @@ const TeamSchema = new Schema<TeamDoc>(
   },
   { timestamps: true }
 );
+TeamSchema.index({ orgId: 1, name: 1 });
 TeamSchema.index({ members: 1 });
 TeamSchema.index({ owner: 1 });
 
@@ -306,6 +356,7 @@ const ActivitySchema = new Schema<ActivityDoc>({
 
 const TaskSchema = new Schema<TaskDoc>(
   {
+    orgId: { type: Schema.Types.ObjectId, ref: "Organization", required: true },
     title: { type: String, required: true, trim: true },
     description: { type: String, default: "" },
     priority: {
@@ -337,6 +388,8 @@ const TaskSchema = new Schema<TaskDoc>(
   },
   { timestamps: true }
 );
+TaskSchema.index({ orgId: 1, deadline: 1 });
+TaskSchema.index({ orgId: 1, "deadlineRequests.status": 1 });
 TaskSchema.index({ assignees: 1, status: 1 });
 TaskSchema.index({ deadline: 1 });
 TaskSchema.index({ createdBy: 1 });
@@ -345,6 +398,7 @@ TaskSchema.index({ parentId: 1 });
 
 const BulletinPostSchema = new Schema<BulletinPostDoc>(
   {
+    orgId: { type: Schema.Types.ObjectId, ref: "Organization", required: true },
     title: { type: String, required: true, trim: true },
     description: { type: String, default: "" },
     priority: { type: String, enum: ["low", "medium", "high", "urgent"], default: "medium" },
@@ -358,7 +412,7 @@ const BulletinPostSchema = new Schema<BulletinPostDoc>(
   },
   { timestamps: true }
 );
-BulletinPostSchema.index({ status: 1, createdAt: -1 });
+BulletinPostSchema.index({ orgId: 1, status: 1, createdAt: -1 });
 BulletinPostSchema.index({ taskId: 1 });
 
 /* ---------- Models (HMR-safe) ---------- */
@@ -372,6 +426,14 @@ export const Session: Model<SessionDoc> =
 
 export const Task: Model<TaskDoc> =
   (mongoose.models.Task as Model<TaskDoc>) ?? mongoose.model<TaskDoc>("Task", TaskSchema);
+
+export const Organization: Model<OrganizationDoc> =
+  (mongoose.models.Organization as Model<OrganizationDoc>) ??
+  mongoose.model<OrganizationDoc>("Organization", OrganizationSchema);
+
+export const Membership: Model<MembershipDoc> =
+  (mongoose.models.Membership as Model<MembershipDoc>) ??
+  mongoose.model<MembershipDoc>("Membership", MembershipSchema);
 
 export const Team: Model<TeamDoc> =
   (mongoose.models.Team as Model<TeamDoc>) ?? mongoose.model<TeamDoc>("Team", TeamSchema);

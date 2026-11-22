@@ -11,7 +11,7 @@ Requirements: Node 20+ and a MongoDB instance (local `mongod`, Docker, or Atlas)
 ```bash
 npm install
 cp .env.example .env.local        # edit MONGODB_URI if MongoDB isn't on localhost:27017
-npm run seed                      # creates 6 demo people in 2 teams with 8 weeks of history (wipes existing data)
+npm run seed                      # creates 6 demo people in 2 teams with 8 weeks of history, in two organizations (wipes existing data)
 npm run dev                       # http://localhost:3000
 ```
 
@@ -41,6 +41,12 @@ Production: `npm run build && npm start`. Set `MONGODB_URI` (and the email varia
 - The new-task form keeps what you typed if something is missing, and the Create button only enables once there is a title, a deadline and at least one owner.
 - Search and filters by status, priority and owner. Scope is **My tasks** / **My team** for members and **My tasks** / **Team** / **Everyone** for admins. *My tasks* is the work assigned to you; tasks you created for other people show under Team / Everyone and on the task they feed.
 - Changing any filter, the scope, the period or the list/board switch swaps the list for a skeleton at once, so a tap on a slow connection is never in doubt.
+
+**Organizations**
+- Everything belongs to an **organization**: its people, teams, tasks and bulletin board are invisible to every other organization on the same server. A person can be in several (an admin in one, a member in another) and switches between them from the top of the sidebar; the current one is remembered per browser.
+- Anyone may create an account at `/signup`, but a new account belongs to no organization and sees nothing: the Organizations page tells them to ask an admin to add them by email. That keeps stray sign-ups harmless. An organization admin adds people under **People** by email: someone who already has an account anywhere on the server is added straight away (and told by push and email); anyone else gets an invite link or a temporary password.
+- Roles are per organization: an **admin** manages its people, teams, approvals and deadline log and can move any deadline, delete any task and edit any post; everyone else is a **member**. The first account on the server is also the **site admin**, who can create organizations, step into any of them as an admin, and deactivate accounts server-wide. Removing someone from an organization takes them out of its teams but leaves their account and their other organizations alone.
+- Upgrading a database from before organizations: `npm run backup` then `npm run migrate:orgs` (or `ORG_NAME="Acme" npm run migrate:orgs`) puts everyone and everything into one organization; the old admins become its admins. It is safe to run twice.
 
 **Teams**
 - Admins create teams, pick a colour, choose a **team owner**, and add or remove people (also from the add-person form). Member and owner pickers are searchable.
@@ -78,8 +84,8 @@ Production: `npm run build && npm start`. Set `MONGODB_URI` (and the email varia
 - Team pulse: your teammates' scores and status side by side (everyone, for admins).
 
 **Accounts and email**
-- First admin signs up at `/signup`. After that anyone can **create their own account** there as a member (the login page links to it); they then appear in People, in the team member picker and in the task owner picker like everyone else. Limit sign-ups to your email domains with `SIGNUP_ALLOWED_DOMAINS`, or turn them off with `SIGNUP_DISABLED=1` to go invite-only.
-- Admins add people from **People** in one of two ways: **email an invite** (a one-time link, valid 7 days, where they choose a password) or **set a temporary password** (emailed to them; they must change it on first sign-in before they can use the app).
+- First admin signs up at `/signup`, naming the first organization. After that anyone can **create their own account** there (the login page links to it), but it belongs to no organization until an admin adds it, so a stray sign-up sees nothing. Limit sign-ups to your email domains with `SIGNUP_ALLOWED_DOMAINS`, or turn them off with `SIGNUP_DISABLED=1` to go invite-only.
+- Admins add people from **People** by email. Someone who already has an account is added to the organization at once; for a new account there are two ways in: **email an invite** (a one-time link, valid 7 days, where they choose a password) or **set a temporary password** (emailed to them; they must change it on first sign-in before they can use the app).
 - **Resend invite** for anyone who hasn't set a password yet; the link is also shown on screen to copy.
 - **Forgot password** on the login page emails a one-time reset link valid for 60 minutes. Admins can also set a new temporary password from People.
 - Everyone gets an email when a task is assigned to them (not for tasks they assign to themselves). It can be turned off under **Account**, reached by clicking your name in the sidebar, which is also where you change your password.
@@ -172,11 +178,16 @@ src/app/(app)/dashboard        personal dashboard
 src/app/(app)/tasks            list + board, new task, task detail
 src/app/(app)/admin            team overview, teams + team detail, people, person detail, deadline log
 src/app/(app)/account          change password, email notifications
+src/app/(app)/orgs             the person's organizations; create or enter one (site admin); "ask to be added" for a stray sign-up
+src/app/(app)/admin/organization   name and colour of the current organization
+src/app/api/org/switch         makes an organization the current one (cookie) and redirects
 src/app/(app)/people/[id]      a person's page; every name and avatar links here
 src/app/(app)/**/loading.tsx   per-route skeletons shown while a page loads
 src/components/ui/Skeleton.tsx, LinkPending.tsx   skeleton blocks and the in-link spinner
 src/app/{signup,forgot-password,reset-password,invite}   public auth pages
-src/lib/models.ts              Mongoose schemas (User, Session, Team, Task with embedded subtasks/comments/changes/activity, BulletinPost)
+src/lib/models.ts              Mongoose schemas (User, Session, Organization, Membership, Team, Task with embedded subtasks/comments/changes/activity, BulletinPost)
+src/lib/auth.ts                session + current organization (the Viewer), requireOrg / requireAdmin guards
+src/lib/orgs.ts, orgActions.ts organization helpers and the create / rename / enter actions
 src/lib/actions.ts             task, people and team mutations (server actions) with permission checks
 src/lib/approvals.ts           who may move a deadline directly, who must ask, and who decides
 src/lib/integrity.ts           dependencies and "marked done but wasn't" flags, with the score penalty
@@ -199,10 +210,12 @@ src/lib/notify.ts              assignment notification emails
 src/lib/stats.ts               task health, ownership score, weekly buckets, team aggregates
 src/lib/teams.ts               team membership helpers and per-team summaries
 src/lib/period.ts              day / week window used for completed tasks
-src/lib/queries.ts             reads, returning plain DTOs
-scripts/seed.ts                demo data generator
+src/lib/queries.ts             reads, every one scoped to an organization, returning plain DTOs
+scripts/seed.ts                demo data generator (two organizations)
+scripts/migrate-orgs.ts        moves a pre-organization database into one organization
+scripts/backup.ts              dumps every collection to backups/<timestamp>/*.json
 scripts/deploy.sh              server-side deploy: staged build, swap, health check, rollback
 .github/workflows/deploy.yml   push-to-main deployment over SSH
 ```
 
-Permissions: admins can do everything. Members can create tasks, and edit tasks they created or own. Only the creator or an admin can delete a task.
+Permissions: an organization's admins can do everything inside it. Members can create tasks, and edit tasks they created or own. Only the creator or an admin can delete a task. Nothing crosses between organizations.

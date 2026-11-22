@@ -1,15 +1,17 @@
-import type { BulletinPostDoc, TaskDoc, TeamDoc, UserDoc } from "./models";
-import type { BulletinPostDTO, TaskDTO, TeamDTO, UserDTO } from "./types";
+import type { BulletinPostDoc, MembershipDoc, OrganizationDoc, TaskDoc, TeamDoc, UserDoc } from "./models";
+import type { BulletinPostDTO, OrganizationDTO, OrgMembershipDTO, Role, TaskDTO, TeamDTO, UserDTO } from "./types";
 
 const iso = (d: Date | null | undefined): string | null => (d ? new Date(d).toISOString() : null);
 const isoReq = (d: Date): string => new Date(d).toISOString();
 
-export function toUserDTO(u: UserDoc): UserDTO {
+/** `orgRole` is the person's role in the organization the caller is working in; "member" when there is none. */
+export function toUserDTO(u: UserDoc, orgRole: Role = "member"): UserDTO {
   return {
     id: u._id.toString(),
     name: u.name,
     email: u.email,
-    role: u.role,
+    role: orgRole,
+    siteAdmin: u.role === "admin",
     title: u.title ?? "",
     color: u.color ?? "#2a78d6",
     active: u.active !== false,
@@ -20,9 +22,28 @@ export function toUserDTO(u: UserDoc): UserDTO {
   };
 }
 
+export function toOrganizationDTO(o: OrganizationDoc): OrganizationDTO {
+  return {
+    id: o._id.toString(),
+    name: o.name,
+    slug: o.slug,
+    color: o.color ?? "#0b0b0b",
+    createdBy: o.createdBy.toString(),
+    createdAt: isoReq(o.createdAt),
+  };
+}
+
+export function toOrgMembershipDTO(o: OrganizationDoc, m: Pick<MembershipDoc, "role" | "createdAt">): OrgMembershipDTO {
+  return { ...toOrganizationDTO(o), role: m.role ?? "member", joinedAt: isoReq(m.createdAt) };
+}
+
+/** Pre-organization documents have no orgId; they are migrated by scripts/migrate-orgs.ts. */
+const orgOf = (d: { orgId?: { toString(): string } | null }): string => (d.orgId ? d.orgId.toString() : "");
+
 export function toTeamDTO(t: TeamDoc): TeamDTO {
   return {
     id: t._id.toString(),
+    orgId: orgOf(t),
     name: t.name,
     description: t.description ?? "",
     color: t.color ?? "#2a78d6",
@@ -35,6 +56,7 @@ export function toTeamDTO(t: TeamDoc): TeamDTO {
 export function toTaskDTO(t: TaskDoc): TaskDTO {
   return {
     id: t._id.toString(),
+    orgId: orgOf(t),
     title: t.title,
     description: t.description ?? "",
     priority: t.priority,
@@ -108,6 +130,7 @@ export function toTaskDTO(t: TaskDoc): TaskDTO {
 export function toBulletinPostDTO(p: BulletinPostDoc): BulletinPostDTO {
   return {
     id: p._id.toString(),
+    orgId: orgOf(p),
     title: p.title,
     description: p.description ?? "",
     priority: p.priority ?? "medium",

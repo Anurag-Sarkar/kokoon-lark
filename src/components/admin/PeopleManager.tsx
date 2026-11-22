@@ -1,8 +1,8 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { Check, Copy, KeyRound, Mail, Send, UserMinus, UserPlus } from "lucide-react";
-import { createUser, resetPassword, setUserActive, setUserRole, type FormState } from "@/lib/actions";
+import { Check, Copy, KeyRound, Mail, Send, UserMinus, UserPlus, UserX } from "lucide-react";
+import { addPerson, removeFromOrg, resetPassword, setMemberRole, setUserActive, type FormState } from "@/lib/actions";
 import { resendInvite } from "@/lib/authActions";
 import type { Role, TeamDTO, UserDTO } from "@/lib/types";
 import { useAction } from "@/components/useAction";
@@ -22,14 +22,19 @@ function CopyLink({ link }: { link: string }) {
   );
 }
 
-export function PeopleManager({ users, teams, currentUserId, mailConfigured }: { users: UserDTO[]; teams: TeamDTO[]; currentUserId: string; mailConfigured: boolean }) {
-  const [state, action, pending] = useActionState<FormState, FormData>(createUser, undefined);
+/**
+ * The people in this organization and the form that adds one. `siteAdmin` unlocks deactivating accounts,
+ * which reaches across every organization; everyone else only removes people from this one.
+ */
+export function PeopleManager({ users, teams, orgName, currentUserId, siteAdmin, mailConfigured }: { users: UserDTO[]; teams: TeamDTO[]; orgName: string; currentUserId: string; siteAdmin: boolean; mailConfigured: boolean }) {
+  const [state, action, pending] = useActionState<FormState, FormData>(addPerson, undefined);
   const { run, pending: busy, error } = useAction();
   const [onboarding, setOnboarding] = useState<"invite" | "temp">("invite");
   const [pwFor, setPwFor] = useState<UserDTO | null>(null);
   const [pw, setPw] = useState("");
   const [pwNotify, setPwNotify] = useState(true);
   const [pwMsg, setPwMsg] = useState<string | null>(null);
+  const [removeFor, setRemoveFor] = useState<UserDTO | null>(null);
   const [inviteLinks, setInviteLinks] = useState<Record<string, { link: string; delivered: boolean }>>({});
 
   return (
@@ -61,8 +66,8 @@ export function PeopleManager({ users, teams, currentUserId, mailConfigured }: {
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 ml-auto">
-                    <select value={u.role} disabled={self} onChange={(e) => run(() => setUserRole(u.id, e.target.value as Role))} className="select h-8 w-auto py-0 text-xs font-semibold" aria-label={`Role for ${u.name}`}>
+                  <div className="flex flex-wrap items-center gap-2 ml-auto">
+                    <select value={u.role} disabled={self} onChange={(e) => run(() => setMemberRole(u.id, e.target.value as Role))} className="select h-8 w-auto py-0 text-xs font-semibold" aria-label={`Role of ${u.name} in ${orgName}`}>
                       <option value="member">Member</option>
                       <option value="admin">Admin</option>
                     </select>
@@ -71,9 +76,12 @@ export function PeopleManager({ users, teams, currentUserId, mailConfigured }: {
                     ) : (
                       <button type="button" onClick={() => { setPwFor(u); setPw(""); setPwNotify(true); setPwMsg(null); }} className="btn btn-secondary btn-sm" title="Reset password"><KeyRound className="size-3.5" />Password</button>
                     )}
-                    <button type="button" disabled={self} onClick={() => run(() => setUserActive(u.id, !u.active))} className={`btn btn-sm ${u.active ? "btn-danger" : "btn-secondary"}`}>
-                      <UserMinus className="size-3.5" />{u.active ? "Deactivate" : "Reactivate"}
-                    </button>
+                    <button type="button" disabled={self} onClick={() => setRemoveFor(u)} className="btn btn-secondary btn-sm" title={`Remove from ${orgName}`}><UserMinus className="size-3.5" />Remove</button>
+                    {siteAdmin && (
+                      <button type="button" disabled={self} onClick={() => run(() => setUserActive(u.id, !u.active))} className={`btn btn-sm ${u.active ? "btn-danger" : "btn-secondary"}`} title={u.active ? "Stops them signing in anywhere on this server" : "Lets them sign in again"}>
+                        <UserX className="size-3.5" />{u.active ? "Deactivate" : "Reactivate"}
+                      </button>
+                    )}
                   </div>
                 </div>
                 {invite && (
@@ -85,21 +93,22 @@ export function PeopleManager({ users, teams, currentUserId, mailConfigured }: {
               </li>
             );
           })}
+          {users.length === 0 && <li className="px-4 py-6 text-sm text-ink-3">Nobody here yet. Add the first person on the right.</li>}
         </ul>
       </div>
 
       <form key={state?.message ?? "fresh"} action={action} className="card p-5 grid gap-3">
         <div className="flex items-center gap-2 mb-1">
           <UserPlus className="size-4" />
-          <h2 className="text-sm font-semibold">Add a person</h2>
+          <h2 className="text-sm font-semibold">Add a person to {orgName}</h2>
         </div>
-        <div><label className="label" htmlFor="name">Name</label><input id="name" name="name" required className="input" /></div>
-        <div><label className="label" htmlFor="email">Email</label><input id="email" name="email" type="email" required className="input" /></div>
+        <div><label className="label" htmlFor="email">Email</label><input id="email" name="email" type="email" required className="input" placeholder="them@company.com" /><p className="mt-1 text-[11px] text-ink-3">Someone who already has a Kokoon Task account is added straight away, with the sign-in they have. The rest below is for a new account.</p></div>
+        <div><label className="label" htmlFor="name">Name</label><input id="name" name="name" className="input" placeholder="For a new account" /></div>
         <div><label className="label" htmlFor="title">Title</label><input id="title" name="title" className="input" placeholder="Designer, Engineer…" /></div>
-        <div><label className="label" htmlFor="role">Role</label><select id="role" name="role" defaultValue="member" className="select"><option value="member">Member</option><option value="admin">Admin</option></select></div>
+        <div><label className="label" htmlFor="role">Role in {orgName}</label><select id="role" name="role" defaultValue="member" className="select"><option value="member">Member</option><option value="admin">Admin</option></select></div>
 
         <fieldset>
-          <legend className="label">How they get in</legend>
+          <legend className="label">How a new account gets in</legend>
           <div className="grid gap-1.5">
             {([
               ["invite", "Email them an invite", "They choose their own password from a link that works for 7 days."],
@@ -113,7 +122,7 @@ export function PeopleManager({ users, teams, currentUserId, mailConfigured }: {
           </div>
         </fieldset>
         {onboarding === "temp" && (
-          <div><label className="label" htmlFor="password">Temporary password</label><input id="password" name="password" type="text" required minLength={6} className="input" placeholder="min 6 chars" autoComplete="off" /></div>
+          <div><label className="label" htmlFor="password">Temporary password</label><input id="password" name="password" type="text" minLength={6} className="input" placeholder="min 6 chars" autoComplete="off" /></div>
         )}
         {!mailConfigured && (
           <p className="text-[11px] text-ink-3 inline-flex items-start gap-1.5"><Mail className="size-3.5 shrink-0 mt-px" /><span>Email isn't set up yet, so invite links and passwords will be shown here for you to share. See the README to connect Resend or SMTP.</span></p>
@@ -139,7 +148,7 @@ export function PeopleManager({ users, teams, currentUserId, mailConfigured }: {
             {state.link && <CopyLink link={state.link} />}
           </div>
         )}
-        <button type="submit" className="btn btn-primary" disabled={pending}>{pending ? "Adding…" : onboarding === "invite" ? "Add and send invite" : "Create account"}</button>
+        <button type="submit" className="btn btn-primary" disabled={pending}>{pending ? "Adding…" : "Add person"}</button>
       </form>
 
       <Modal open={!!pwFor} onClose={() => setPwFor(null)} title={`Reset password for ${pwFor?.name ?? ""}`}>
@@ -156,6 +165,16 @@ export function PeopleManager({ users, teams, currentUserId, mailConfigured }: {
           <div className="flex justify-end gap-2">
             <button type="button" className="btn btn-secondary" onClick={() => setPwFor(null)}>Close</button>
             <button type="button" className="btn btn-primary" disabled={pw.length < 6 || busy} onClick={() => pwFor && run(() => resetPassword(pwFor.id, pw, pwNotify), (r) => setPwMsg(r.delivered ? "Password updated and emailed to them." : pwFor.id === currentUserId ? "Your password was updated." : "Password updated. Share it with them yourself."))}>Set password</button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal open={!!removeFor} onClose={() => setRemoveFor(null)} title={`Remove ${removeFor?.name ?? ""} from ${orgName}?`}>
+        <div className="grid gap-3">
+          <p className="text-sm text-ink-2">They leave this organization and its teams, and stop seeing its work. Their account, and any other organization they're in, stay as they are. Tasks they own here keep their history, and an admin can add them back any time.</p>
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn btn-secondary" onClick={() => setRemoveFor(null)}>Cancel</button>
+            <button type="button" className="btn btn-danger" disabled={busy} onClick={() => removeFor && run(() => removeFromOrg(removeFor.id), () => setRemoveFor(null))}>{busy ? "Removing…" : "Remove"}</button>
           </div>
         </div>
       </Modal>

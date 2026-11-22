@@ -23,8 +23,8 @@ export default async function SignupPage() {
     <AuthShell
       title={first ? "Set up your workspace" : "Create your account"}
       subtitle={first
-        ? "You'll be the first admin. You can invite everyone else from People once you're in."
-        : `Join your team on Kokoon Task. Once you're in, an admin can add you to a team and anyone can assign you tasks.${domains ? ` Use your ${domains} email.` : ""}`}
+        ? "You'll be the site admin and the first admin of your organization. You can add everyone else from People once you're in."
+        : `Your account is yours alone until an admin of your organization adds you by this email; until then there's nothing to see.${domains ? ` Use your ${domains} email.` : ""}`}
       footer={<Link href="/login" className="text-accent-deep hover:underline">Already have an account? Sign in</Link>}
     >
       <SignupForm first={first} />

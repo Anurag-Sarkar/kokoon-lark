@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
-import { requireUser } from "@/lib/auth";
-import { getUser, listAllTasks, listTeams, listUsers, userMap } from "@/lib/queries";
+import { requireOrg } from "@/lib/auth";
+import { getMember, listAllTasks, listTeams, listUsers, userMap } from "@/lib/queries";
 import { computeUserStats } from "@/lib/stats";
 import { peerIds, teamsOf } from "@/lib/teams";
 import { fmtShortDateTime, shiftLabel } from "@/lib/format";
@@ -22,8 +22,8 @@ import { LinkSpinner } from "@/components/ui/LinkPending";
  */
 export default async function PersonPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const viewer = await requireUser();
-  const [person, users, tasks, teams] = await Promise.all([getUser(id), listUsers({ includeInactive: true }), listAllTasks(), listTeams()]);
+  const { user: viewer, org } = await requireOrg();
+  const [person, users, tasks, teams] = await Promise.all([getMember(org.id, id), listUsers(org.id, { includeInactive: true }), listAllTasks(org.id), listTeams(org.id)]);
   if (!person) notFound();
   const now = new Date();
   const umap = userMap(users);

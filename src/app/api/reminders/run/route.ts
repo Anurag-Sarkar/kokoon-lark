@@ -19,5 +19,5 @@ async function allowed(req: Request): Promise<boolean> {
   const secret = process.env.CRON_SECRET?.trim();
   if (secret && req.headers.get("authorization") === `Bearer ${secret}`) return true;
   const user = await getCurrentUser();
-  return user?.role === "admin";
+  return !!user && (user.siteAdmin || user.role === "admin");
 }

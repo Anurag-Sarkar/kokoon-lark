@@ -1,13 +1,13 @@
 import { addDays, setHours, setMinutes } from "date-fns";
-import { requireUser } from "@/lib/auth";
+import { requireOrg } from "@/lib/auth";
 import { listUsers } from "@/lib/queries";
 import { toDatetimeLocal } from "@/lib/format";
 import { PageHeader } from "@/components/shell/PageHeader";
 import { NewTaskForm } from "@/components/tasks/NewTaskForm";
 
 export default async function NewTaskPage() {
-  const user = await requireUser();
-  const users = await listUsers();
+  const { user, org } = await requireOrg();
+  const users = await listUsers(org.id);
   const def = setMinutes(setHours(addDays(new Date(), 3), 17), 0);
   return (
     <div>
