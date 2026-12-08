@@ -6,9 +6,12 @@ import { User } from "@/lib/models";
 import { signupDisabled } from "@/lib/signupPolicy";
 import { LoginForm } from "./LoginForm";
 
-export default async function LoginPage() {
+export default async function LoginPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const raw = (await searchParams).next;
+  const wanted = Array.isArray(raw) ? raw[0] ?? "" : raw ?? "";
+  const next = wanted.startsWith("/") && !wanted.startsWith("//") ? wanted : "";
   const user = await getCurrentUser();
-  if (user) redirect("/dashboard");
+  if (user) redirect(next || "/dashboard");
   let empty = false;
   try {
     await connectDB();
@@ -46,9 +49,9 @@ export default async function LoginPage() {
             <span className="text-lg font-semibold tracking-tight">Kokoon Task</span>
           </div>
           <h2 className="text-2xl font-semibold tracking-tight">Sign in</h2>
-          <p className="mt-1 text-sm text-ink-2">Use the account your admin created for you.</p>
+          <p className="mt-1 text-sm text-ink-2">{next.startsWith("/oauth/") ? "Sign in to connect your AI assistant to Kokoon Task." : "Use the account your admin created for you."}</p>
           <div className="mt-6">
-            <LoginForm />
+            <LoginForm next={next} />
           </div>
           {empty && (
             <div className="mt-6 rounded-xl border border-accent/40 bg-accent-soft p-4 text-sm">

@@ -48,6 +48,14 @@ Production: `npm run build && npm start`. Set `MONGODB_URI` (and the email varia
 - Roles are per organization: an **admin** manages its people, teams, approvals and deadline log and can move any deadline, delete any task and edit any post; everyone else is a **member**. The first account on the server is also the **site admin**, who can create organizations, step into any of them as an admin, and deactivate accounts server-wide. Removing someone from an organization takes them out of its teams but leaves their account and their other organizations alone.
 - Upgrading a database from before organizations: `npm run backup` then `npm run migrate:orgs` (or `ORG_NAME="Acme" npm run migrate:orgs`) puts everyone and everything into one organization; the old admins become its admins. It is safe to run twice.
 
+**Connect an AI (MCP)**
+- Plan work by talking to Claude, ChatGPT or any assistant that speaks the Model Context Protocol, and it lands here as real tasks with owners and deadlines. The server is at `/api/mcp` (Streamable HTTP); **Connect AI** in the sidebar has the URL and step-by-step setup for Claude (web, desktop, phone), Claude Code, ChatGPT and JSON-configured apps like Cursor.
+- Signing in: apps that support OAuth (Claude, ChatGPT, Claude Code) register themselves, open a Kokoon Task consent screen where the person picks the organization and allows it, and refresh their token on their own (OAuth 2.1 with PKCE, dynamic client registration, discovery at `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`). Apps that want a key use a **personal access token** from Connect AI, sent as `Authorization: Bearer …`.
+- The assistant acts as that person in that one organization with exactly their permissions, checked on every call; removing someone from the organization cuts it off. Every change it makes is logged as theirs with "(via Claude)" (the app's name) on the activity line, and owners get the usual push and email. Each person sees and can disconnect their own tokens and connected apps.
+- 16 tools: who am I and today's date, people with titles, teams and workload, teams, find tasks, read a task, create a task, create a whole plan at once (checked as a batch, so one bad task creates nothing), update, move a deadline (a request for non-admins), add steps, tick steps, comment, add a dependency, and read, post to and pick up from the bulletin board. It can't delete tasks or manage people. The server also hands the assistant instructions on how to choose owners and deadlines and to confirm a plan before creating it, plus two prompts, *Plan work and assign it* and *What's on my plate*.
+- People can be named by email, full name, first name, id or "me"; dates are ISO 8601, and a time without an offset is read in `APP_TIMEZONE` (a bare date means 5:00 PM). Deadlines in the past and unknown or ambiguous names come back as errors that list the options, so the assistant can correct itself.
+- The same tools as plain JSON for scripts and other AIs: `GET /api/v1/tools` lists them with JSON Schemas, `POST /api/v1/tools/<name>` runs one with a bearer token.
+
 **Teams**
 - Admins create teams, pick a colour, choose a **team owner**, and add or remove people (also from the add-person form). Member and owner pickers are searchable.
 - The hierarchy is admin → team owner → team member. The owner reviews deadline changes their members ask for; an admin can also be a team member or owner.
@@ -181,11 +189,19 @@ src/app/(app)/account          change password, email notifications
 src/app/(app)/orgs             the person's organizations; create or enter one (site admin); "ask to be added" for a stray sign-up
 src/app/(app)/admin/organization   name and colour of the current organization
 src/app/api/org/switch         makes an organization the current one (cookie) and redirects
+src/app/(app)/connect          Connect AI: server URL, setup per app, personal tokens and connected apps
+src/app/api/mcp                MCP server (Streamable HTTP, stateless JSON-RPC)
+src/app/api/v1/tools           the same tools as a plain HTTP API
+src/app/api/oauth/*, oauth/authorize, .well-known/*   OAuth for AI apps: registration, consent, tokens, revocation, discovery
+src/lib/ai/tools.ts            the tool registry: schemas, descriptions and what each tool does
+src/lib/ai/mcp.ts              JSON-RPC handling, server instructions and prompts
+src/lib/ai/access.ts           access tokens, OAuth codes and refresh rotation, bearer authentication
+src/lib/taskService.ts         task, dependency, bulletin and flag operations for a given person; used by the web app and the AI tools alike
 src/app/(app)/people/[id]      a person's page; every name and avatar links here
 src/app/(app)/**/loading.tsx   per-route skeletons shown while a page loads
 src/components/ui/Skeleton.tsx, LinkPending.tsx   skeleton blocks and the in-link spinner
 src/app/{signup,forgot-password,reset-password,invite}   public auth pages
-src/lib/models.ts              Mongoose schemas (User, Session, Organization, Membership, Team, Task with embedded subtasks/comments/changes/activity, BulletinPost)
+src/lib/models.ts              Mongoose schemas (User, Session, Organization, Membership, Team, Task with embedded subtasks/comments/changes/activity, BulletinPost, AccessToken, OAuthClient, OAuthCode)
 src/lib/auth.ts                session + current organization (the Viewer), requireOrg / requireAdmin guards
 src/lib/orgs.ts, orgActions.ts organization helpers and the create / rename / enter actions
 src/lib/actions.ts             task, people and team mutations (server actions) with permission checks

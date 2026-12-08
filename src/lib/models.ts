@@ -204,6 +204,59 @@ export interface BulletinPostDoc {
   updatedAt: Date;
 }
 
+/**
+ * Lets an AI assistant or a script act as one person inside one organization. Either a personal token
+ * the person created and pasted somewhere, or an OAuth sign-in an app (Claude, ChatGPT…) went through.
+ * Only hashes are stored; the raw token is shown once.
+ */
+export interface AccessTokenDoc {
+  _id: Types.ObjectId;
+  userId: Types.ObjectId;
+  orgId: Types.ObjectId;
+  kind: "personal" | "oauth";
+  /** what the person called it, or the app's registered name; shown as "via <name>" on activity */
+  name: string;
+  /** the OAuth client, for kind "oauth" */
+  clientId: string | null;
+  tokenHash: string;
+  /** first characters of the raw token, so a person can tell their tokens apart */
+  prefix: string;
+  /** null for personal tokens: they last until revoked */
+  expiresAt: Date | null;
+  refreshHash: string | null;
+  refreshExpiresAt: Date | null;
+  lastUsedAt: Date | null;
+  revokedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** An app that registered itself for OAuth (RFC 7591 dynamic client registration). */
+export interface OAuthClientDoc {
+  _id: Types.ObjectId;
+  clientId: string;
+  clientName: string;
+  redirectUris: string[];
+  tokenEndpointAuthMethod: "none" | "client_secret_post" | "client_secret_basic";
+  clientSecretHash: string | null;
+  createdAt: Date;
+}
+
+/** A one-time authorization code, waiting to be swapped for tokens. */
+export interface OAuthCodeDoc {
+  _id: Types.ObjectId;
+  codeHash: string;
+  clientId: string;
+  userId: Types.ObjectId;
+  orgId: Types.ObjectId;
+  redirectUri: string;
+  codeChallenge: string;
+  scope: string;
+  expiresAt: Date;
+  usedAt: Date | null;
+  createdAt: Date;
+}
+
 /* ---------- Schemas ---------- */
 
 const UserSchema = new Schema<UserDoc>(
@@ -415,6 +468,53 @@ const BulletinPostSchema = new Schema<BulletinPostDoc>(
 BulletinPostSchema.index({ orgId: 1, status: 1, createdAt: -1 });
 BulletinPostSchema.index({ taskId: 1 });
 
+const AccessTokenSchema = new Schema<AccessTokenDoc>(
+  {
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    orgId: { type: Schema.Types.ObjectId, ref: "Organization", required: true },
+    kind: { type: String, enum: ["personal", "oauth"], required: true },
+    name: { type: String, required: true, trim: true },
+    clientId: { type: String, default: null },
+    tokenHash: { type: String, required: true, unique: true },
+    prefix: { type: String, required: true },
+    expiresAt: { type: Date, default: null },
+    refreshHash: { type: String, default: null },
+    refreshExpiresAt: { type: Date, default: null },
+    lastUsedAt: { type: Date, default: null },
+    revokedAt: { type: Date, default: null },
+  },
+  { timestamps: true }
+);
+AccessTokenSchema.index({ refreshHash: 1 }, { unique: true, partialFilterExpression: { refreshHash: { $type: "string" } } });
+AccessTokenSchema.index({ userId: 1, revokedAt: 1 });
+
+const OAuthClientSchema = new Schema<OAuthClientDoc>(
+  {
+    clientId: { type: String, required: true, unique: true },
+    clientName: { type: String, required: true, trim: true },
+    redirectUris: [{ type: String }],
+    tokenEndpointAuthMethod: { type: String, enum: ["none", "client_secret_post", "client_secret_basic"], default: "none" },
+    clientSecretHash: { type: String, default: null },
+  },
+  { timestamps: { createdAt: true, updatedAt: false } }
+);
+
+const OAuthCodeSchema = new Schema<OAuthCodeDoc>(
+  {
+    codeHash: { type: String, required: true, unique: true },
+    clientId: { type: String, required: true },
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    orgId: { type: Schema.Types.ObjectId, ref: "Organization", required: true },
+    redirectUri: { type: String, required: true },
+    codeChallenge: { type: String, required: true },
+    scope: { type: String, default: "tasks" },
+    expiresAt: { type: Date, required: true },
+    usedAt: { type: Date, default: null },
+  },
+  { timestamps: { createdAt: true, updatedAt: false } }
+);
+OAuthCodeSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 3600 });
+
 /* ---------- Models (HMR-safe) ---------- */
 
 export const User: Model<UserDoc> =
@@ -448,3 +548,12 @@ export const BulletinPost: Model<BulletinPostDoc> =
 
 export const AuthToken: Model<AuthTokenDoc> =
   (mongoose.models.AuthToken as Model<AuthTokenDoc>) ?? mongoose.model<AuthTokenDoc>("AuthToken", AuthTokenSchema);
+
+export const AccessToken: Model<AccessTokenDoc> =
+  (mongoose.models.AccessToken as Model<AccessTokenDoc>) ?? mongoose.model<AccessTokenDoc>("AccessToken", AccessTokenSchema);
+
+export const OAuthClient: Model<OAuthClientDoc> =
+  (mongoose.models.OAuthClient as Model<OAuthClientDoc>) ?? mongoose.model<OAuthClientDoc>("OAuthClient", OAuthClientSchema);
+
+export const OAuthCode: Model<OAuthCodeDoc> =
+  (mongoose.models.OAuthCode as Model<OAuthCodeDoc>) ?? mongoose.model<OAuthCodeDoc>("OAuthCode", OAuthCodeSchema);

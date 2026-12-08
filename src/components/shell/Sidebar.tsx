@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Building2, CalendarClock, ClipboardCheck, LayoutDashboard, ListTodo, LogOut, Plus, SquareKanban, StickyNote, UserCog, Users, UsersRound } from "lucide-react";
+import { Bot, Building2, CalendarClock, ClipboardCheck, LayoutDashboard, ListTodo, LogOut, Plus, SquareKanban, StickyNote, UserCog, Users, UsersRound } from "lucide-react";
 import { logout } from "@/lib/actions";
 import type { OrgMembershipDTO, UserDTO } from "@/lib/types";
 import { Avatar } from "@/components/ui/Avatar";
@@ -27,6 +27,7 @@ export function Sidebar({ user, org, orgs, approvals, bulletin = 0 }: { user: Us
         { href: "/tasks?view=board", label: "Board", icon: SquareKanban, match: (p, v) => p === "/tasks" && v === "board" },
         { href: "/bulletin", label: "Bulletin board", icon: StickyNote, match: (p) => p === "/bulletin", badge: bulletin, badgeLabel: "up for grabs", badgeTone: "muted" },
         ...(approvals?.show ? [{ href: "/approvals", label: "Approvals", icon: ClipboardCheck, match: (p: string) => p === "/approvals", badge: approvals.count } as Item] : []),
+        { href: "/connect", label: "Connect AI", icon: Bot, match: (p) => p === "/connect" },
       ]
     : [{ href: "/orgs", label: "Organizations", icon: Building2, match: (p) => p === "/orgs" }];
   const admin: Item[] = [
